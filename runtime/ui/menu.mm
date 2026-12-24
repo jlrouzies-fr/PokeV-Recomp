@@ -804,6 +804,10 @@ static void tab_display(bool in_game) {
                       "nítida e estável, mostrando só o que está na tela. Cena espelhada: desenha a cena de novo por "
                       "baixo da água, mostrando também a parte de baixo das pontes e o lado de trás das coisas; é a "
                       "mais pesada, e os postes a iluminam menos. Muda na hora."));
+        if (g_settings.water_mode == 2)
+            opt_toggle(TR("Planar reflections only", "Apenas reflexos planares"), &g_settings.planar_only, false,
+                       TR("Keep the original water where the mirror misses. Skips screen-space reflection searches.",
+                          "Mantém a água original onde o espelho não cobre a cena. Desativa a busca de reflexos na tela."));
     }
     // (the same pass as the reflections: vulkan/exec.c water_apply_pending, shaders.c water_ssr.frag)
     opt_toggle(TR("Water depth", "Profundidade da água"), &g_settings.water_depth, false,

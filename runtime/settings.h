@@ -88,6 +88,7 @@ typedef struct {
     int far_blur;        // Scarlet / Violet: how far the field's distance blur reaches, times the game's (full at 5 km); 0/1 the game's, -1 off (vulkan/exec.c far_blur_copy)
     int bloom;           // Scarlet / Violet: the game's bloom strength, percent; 0 the game's (100), -1 off (vulkan/exec.c far_blur_copy)
     int water_mode;      // how they are found: 0 screen search, 1 mirrored picture (SSPR), 2 mirrored scene (planar)
+    bool planar_only;    // keep the original water on mirrored scene misses (no screen search)
     bool water_depth;    // water: deeper is darker and bluer (from its real depth), in the same pass
     bool water_caustics; // water: moving light patterns on the floor under it
     bool water_vivid;    // water: a more turquoise, slightly glowing look (stylized; off: the game's colours)

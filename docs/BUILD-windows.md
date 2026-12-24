@@ -51,3 +51,20 @@ with `extracted/` in the starting folder keeps using that folder instead.
 - `tools/test_vk_pipelines.sh`: fuzzed shaders through the backend's compile/reflection into real pipelines.
 - `LARECOMP_VK_VALIDATION=1` with `VK_ADD_LAYER_PATH` pointing at `C:\msys64\ucrt64\bin`: Khronos validation layer.
 - Run test windows directly, not under MSYS `timeout` (it stalls the window).
+
+### Optional planar water test
+
+Enable water reflections in F1, choose **Mirrored scene**, then enable
+**Planar reflections only**. Existing configurations keep the original
+fallback. The corresponding settings in larecomp.ini are
+
+    water_reflections = 1
+    water_reflection_method = 2
+    planar_only = 1
+
+The mirror still draws the scene from below the water. Outside its valid
+coverage the pass keeps the original water and any enabled depth or
+caustic effects. It skips the screen-space ray search and sky-fill pass.
+The second camera still costs GPU time. Test a shoreline and a distant
+horizon while panning. Check for foreground silhouettes appearing in the
+water. Set `LARECOMP_PLANAR_ONLY=0` or `1` for a process override.

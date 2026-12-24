@@ -11720,9 +11720,13 @@ static void water_apply_pending(void) {
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);
     pc[19] = water_sky_scale();  // (cam.w, which the shaders don't read: the cube's brightness to the drawn sky's)
+    // A mirror miss in this mode keeps the game's water, including when the plane is unavailable.
+    static int only = -2;
+    if (only == -2) only = water_env("LARECOMP_PLANAR_ONLY");
+    bool planar_only = (only >= 0 ? only : g_settings.planar_only) && water_mode() == 2;
     int extras = water_extras();
     pc[20] = water_reflect_on() ? gtao_env("LARECOMP_WATER_STRENGTH", 1.0f) : 0;
-    pc[21] = (float)extras;  // (bits: 1 depth, 2 caustics, 4 vivid)
+    pc[21] = (float)(extras | (planar_only ? 32 : 0));  // 1 depth, 2 caustics, 4 vivid, 32 no screen search
     pc[23] = (float)(renderer_exec_frame() % 36000) / 60.0f;  // (the ripples' time, in seconds)
     pc[24] = pc[26] = (float)tb->width, pc[25] = pc[27] = (float)tb->height;
     pc[28] = gtao_env("LARECOMP_WATER_ABSORB", 1.0f);     // (depth: how fast the light fades per metre, x)
@@ -11735,7 +11739,8 @@ static void water_apply_pending(void) {
     else if (sspr_run(dpre, cpre, pc, &in[4], &pc[31])) pc[21] += 16;
     // (the depth with the water in it: before the water there is none where it lies, and the sea counted as sky - looking
     // down at it, its own colour took the sky's place, cut into columns by the palm leaves along the picture's top)
-    if (!(in[6] = water_skyfill(dnow, cpre, tb->width, tb->height, pc))) {  // (no image: no water pass this frame -
+    if (planar_only) in[6] = cpre;  // valid unused binding, no screen-space sky fill
+    else if (!(in[6] = water_skyfill(dnow, cpre, tb->width, tb->height, pc))) {  // (no image: no water pass this frame -
         post_pc_big = NULL;                                                   // and pc, on this stack, must not outlive it)
         return;
     }
@@ -11746,8 +11751,8 @@ static void water_apply_pending(void) {
                  pc[30] != 0 ? 0 : extras ? 6 : 5);
     post_pc_big = NULL, post_mips_last = false;
     static int nlog;
-    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, caustics %d, vivid %d\n", tb->width, tb->height,
-                        pc[20], extras & 1, extras >> 1 & 1, extras >> 2 & 1);
+    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, caustics %d, vivid %d, planar only %d\n", tb->width, tb->height,
+                        pc[20], extras & 1, extras >> 1 & 1, extras >> 2 & 1, planar_only);
     extern void planar_level_probe(VkImageView dnow, VkImageView dpre, const float *pc);
     planar_level_probe(dnow, dpre, pc);
     water_sky_probe(dnow, dpre, cpre, probe, pc);

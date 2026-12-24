@@ -112,6 +112,14 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "planar-only")) {
+        settings_load();
+        assert(g_settings.planar_only == atoi(argv[2]));
+        assert(g_settings.water_mode == 2);
+        g_settings.planar_only = atoi(argv[3]);
+        settings_save();
+        return 0;
+    }
     assert(argc == 3);
     settings_load();
     assert(!g_settings.upscaler_auto);

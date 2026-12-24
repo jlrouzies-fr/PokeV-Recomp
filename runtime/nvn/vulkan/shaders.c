@@ -1196,6 +1196,10 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  }\n"
                 // (64 steps from 10 cm, x1.14 each: ~400 m. The earlier 48 x1.13 reached ~35 m; Scarlet /
                 // Violet's lakes and rivers have their banks farther than that, and the search ended short of them)
+                // Treat the mirror as final even on a miss. Fade its coverage in the blend
+                // below so depth, caustics and vivid water remain independent.
+                "  bool planarOnly = (fl0 & 32) != 0;\n"
+                "  if (planarOnly) mir = true;\n"
                 "  for (int i = 0; i < 64 && !mir; i++) {\n"
                 "    vec3 Q = P + R * t;\n"
                 "    vec2 q = to_uv(vp, Q, dz);\n"
@@ -1313,6 +1317,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec3 col = mir ? mcol : mix(mix(env, skyc.r >= 0.0 ? skyc : textureLod(t2, hit, 0.0).rgb, skyc.r >= 0.0 ? found : edge), mcol, mw);\n"
                 "  if (pc.prj.z != 0.0) { o = vec4(pc.prj.z > 1.5 ? env : col, 1.0); return; }\n"  // (2: the cube alone)
                 "  float a = clamp(F * pc.prm.x, 0.0, 1.0) * ws;\n"
+                "  if (planarOnly) a *= mw;\n"
                 "#ifdef WATER_DUAL\n"
                 "  int fl = int(pc.prm.y + 0.5);\n"
                 "  vec3 B = wpos(uv, db);\n"

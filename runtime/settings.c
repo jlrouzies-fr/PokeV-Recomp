@@ -363,6 +363,7 @@ void settings_load(void) {
         else if (!strcmp(key, "bloom")) { int v = atoi(val); g_settings.bloom = v <= 0 ? -1 : v > 200 ? 200 : v; }
         else if (!strcmp(key, "distance_blur")) { int v = atoi(val); g_settings.far_blur = v < 0 ? -1 : v > 16 ? 16 : v; }
         else if (!strcmp(key, "water_reflection_method")) { int v = atoi(val); g_settings.water_mode = v < 0 ? 0 : v > 2 ? 2 : v; }
+        else if (!strcmp(key, "planar_only")) g_settings.planar_only = atoi(val) != 0;
         else if (!strcmp(key, "water_depth")) g_settings.water_depth = atoi(val) != 0;
         else if (!strcmp(key, "water_caustics")) g_settings.water_caustics = atoi(val) != 0;
         else if (!strcmp(key, "water_vivid")) g_settings.water_vivid = atoi(val) != 0;
@@ -528,6 +529,7 @@ void settings_save(void) {
     fprintf(f, "bloom = %d\n", g_settings.bloom < 0 ? 0 : g_settings.bloom == 0 ? 100 : g_settings.bloom);
     fprintf(f, "distance_blur = %d\n", g_settings.far_blur < 0 ? -1 : g_settings.far_blur < 1 ? 1 : g_settings.far_blur);
     fprintf(f, "water_reflection_method = %d\n", g_settings.water_mode);
+    fprintf(f, "planar_only = %d\n", g_settings.planar_only);
     fprintf(f, "water_depth = %d\n", g_settings.water_depth);
     fprintf(f, "water_caustics = %d\n", g_settings.water_caustics);
     fprintf(f, "water_vivid = %d\n", g_settings.water_vivid);

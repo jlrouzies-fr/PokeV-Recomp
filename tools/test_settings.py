@@ -185,4 +185,9 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), 'nuzlocke-mark', str(want), str(new)], env=env, check=True, capture_output=True)
         assert f'nuzlocke_watermark = {new}\n' in ini.read_text()
         count += 1
+    ini.write_text('water_reflection_method = 2\n')  # an older file keeps the hybrid fallback
+    for want, new in ((0, 1), (1, 0), (0, 0)):
+        subprocess.run([str(exe), 'planar-only', str(want), str(new)], env=env, check=True, capture_output=True)
+        assert f'planar_only = {new}\n' in ini.read_text()
+        count += 1
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')
