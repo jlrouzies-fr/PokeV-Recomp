@@ -70,3 +70,13 @@ repository: `tools/za/hd_pack.py`, `tools/za/trinity.py`, `tools/za/hd_native.c`
 - **Linux and macOS** don't get the pack maker in their releases. The tools are only bundled for Windows. Run from
   source, `hd_pack.py` works there with a Real-ESRGAN build in `tools/hdtools/realesrgan`. Without texconv it writes
   `.png` files instead of BC7, which take 4x the GPU memory.
+
+## Checking material replacements
+
+Set `LARECOMP_TEX_HD_TRACE=1` for one run with HD textures enabled to log
+every successful PNG and DDS upload. The default log samples the first 20
+of each format. Search stderr for `[tex] HD` and the 16-digit texture ID.
+A level can preload models outside the camera, so an upload alone does
+not prove a surface is visible. Compare the same camera with
+`LARECOMP_TEX_HD=0` and `LARECOMP_TEX_HD=1`. For capture runs,
+`LARECOMP_TEX_HD_ASYNC=0` makes the runtime wait for replacements.

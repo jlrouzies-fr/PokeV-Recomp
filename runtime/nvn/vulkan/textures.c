@@ -639,6 +639,7 @@ void vk_textures_reset(void) {
 // The same way, whatever the HD setting: the game's own button icons relabelled for the prompts' style
 // (textures/prompts/<style>, runtime/hle/pl.c pl_prompt_set; made by tools/za/prompt_textures.py), ahead of the pack.
 static int hd_on = -1, hd_dump = -1;
+static bool hd_trace;
 static HdSet hd_sets[2];  // [0] button prompts, [1] HD pack (hd_read.c: sorted hashes of <dir>/*.png, *.dds)
 static void hd_scan(HdSet *s, const char *dir) { LOG("[tex] %d textures in %s\n", hd_set_scan(s, dir), dir); }
 // the HD pack: only if its pack.txt names the hash its files are looked up by (hd_read.h hd_pack_check)
@@ -655,6 +656,8 @@ static void hd_init(void) {
     if (hd_on >= 0) return;
     const char *e = ENV("LARECOMP_TEX_HD");
     hd_on = e ? atoi(e) != 0 : g_settings.tex_hd;
+    e = ENV("LARECOMP_TEX_HD_TRACE");
+    hd_trace = e && atoi(e) != 0;
     e = ENV("LARECOMP_TEX_DUMP");
     hd_dump = e ? atoi(e) != 0 : g_settings.tex_dump;
     if (hd_dump) { SDL_CreateDirectory("textures"); SDL_CreateDirectory("textures/dump"); }
@@ -739,7 +742,7 @@ static bool hd_replace_png(NvnTexture *t, TexBackend *b, uint64_t h) {
     }
     rec_CmdPipelineBarrier2(cb, &di);
     static int n;
-    if (n++ < 20) LOG("[tex] HD %016llx: %ux%u for %ux%u\n", (unsigned long long)h, w, hh, t->width, t->height);
+    if (hd_trace || n++ < 20) LOG("[tex] HD %016llx: %ux%u for %ux%u\n", (unsigned long long)h, w, hh, t->width, t->height);
     return true;
 }
 
@@ -826,7 +829,7 @@ static void hd_dds_install(NvnTexture *t, TexBackend *b, uint64_t h, const HdDds
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     rec_CmdPipelineBarrier2(cb, &di);
     static int n;
-    if (n++ < 20)
+    if (hd_trace || n++ < 20)
         LOG("[tex] HD %016llx: %ux%u (%u levels) for %ux%u\n", (unsigned long long)h, o->w, o->h, o->levels, t->width, t->height);
 }
 
