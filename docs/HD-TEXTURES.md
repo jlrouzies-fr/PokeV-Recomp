@@ -80,3 +80,25 @@ A level can preload models outside the camera, so an upload alone does
 not prove a surface is visible. Compare the same camera with
 `LARECOMP_TEX_HD=0` and `LARECOMP_TEX_HD=1`. For capture runs,
 `LARECOMP_TEX_HD_ASYNC=0` makes the runtime wait for replacements.
+
+## Local material maps
+
+Run from the checkout with NumPy and Pillow installed. Supply a grayscale
+height field with white peaks. A color image is accepted as a luminance
+proxy for testing, but painted shadows and markings can produce false
+relief. Use separate height fields for characters.
+
+    python tools/za/material_maps.py height.png scratch --normal base-normal.png --roughness base-rough.png --strength 2 --variation 0.12 --wrap
+
+The output directory must be new. The tool preserves the base tangent
+normal and adds the detail slope. It uses the red channel of the base
+roughness and optionally makes recesses rougher. Without input maps it
+starts with a flat normal and 0.65 roughness. Use `--wrap` for repeating
+tiles only. Check Y orientation with `--flip-y` in the same lighting.
+
+In a separate test pack with a matching pack.txt, name normal.png and
+roughness.png after the corresponding original map hashes, each with a
+.png extension. Check for an existing DDS with the same hash first, as
+DDS takes precedence. Use linear BC7_UNORM if encoding these maps.
+Only use this for materials verified to use XY in RG and roughness in R.
+The tool changes shading and leaves mesh silhouettes unchanged.

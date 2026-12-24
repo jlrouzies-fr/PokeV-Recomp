@@ -1,0 +1,60 @@
+"""Bake local height fields into the runtime's two-channel normals and red roughness."""
+import argparse
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+
+def bake(height, normal, roughness, strength, variation, wrap=False, flip_y=False):
+    """Inputs are float32 in [0,1]. White is raised. Normal stores XY in RG."""
+    padded = np.pad(height, 1, mode='wrap' if wrap else 'edge')
+    dx = (padded[1:-1, 2:] - padded[1:-1, :-2]) * (strength / 2)
+    dy = (padded[2:, 1:-1] - padded[:-2, 1:-1]) * (strength / 2)
+    if flip_y:
+        dy = -dy
+    # Add slopes in tangent space. Reconstruct the positive hemisphere.
+    x, y = normal[..., 0] * 2 - 1, normal[..., 1] * 2 - 1
+    z = np.sqrt(np.maximum(0, 1 - x*x - y*y))
+    x, y = x - dx*z, y - dy*z
+    length = np.maximum(1e-6, np.sqrt(x*x + y*y + z*z))
+    zero = np.zeros_like(height)
+    n = np.stack((.5 + .5*x/length, .5 + .5*y/length, zero), axis=-1)
+    r = np.clip(roughness + variation * (height.mean() - height), 0, 1)
+    return n, np.stack((r, zero, zero), axis=-1)
+
+
+def field(path, size, mode):
+    with Image.open(path) as src:
+        if src.width * size[1] != src.height * size[0]:
+            raise ValueError(f'{path} has a different aspect ratio from the height field')
+        return np.asarray(src.convert(mode).resize(size, Image.Resampling.BICUBIC),
+                          dtype=np.float32) / 255
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('height', type=Path, help='8-bit height or albedo used as a luminance proxy')
+    parser.add_argument('out', type=Path, help='new scratch directory')
+    parser.add_argument('--normal', type=Path, help='existing RG tangent normal')
+    parser.add_argument('--roughness', type=Path, help='existing red-channel roughness')
+    parser.add_argument('--strength', type=float, default=1.0, help='relief height in texels')
+    parser.add_argument('--variation', type=float, default=0.0, help='roughness change from white to black')
+    parser.add_argument('--wrap', action='store_true', help='take gradients across tile edges')
+    parser.add_argument('--flip-y', action='store_true', help='reverse the added vertical slope')
+    args = parser.parse_args()
+    with Image.open(args.height) as src:
+        size = src.size
+        height = np.asarray(src.convert('L'), dtype=np.float32) / 255
+    normal = (field(args.normal, size, 'RGB') if args.normal else
+              np.full((*height.shape, 2), .5, dtype=np.float32))
+    rough = (field(args.roughness, size, 'RGB')[..., 0] if args.roughness else
+             np.full_like(height, .65))
+    maps = bake(height, normal, rough, args.strength, args.variation, args.wrap, args.flip_y)
+    args.out.mkdir(parents=True, exist_ok=False)
+    for name, data in zip(('normal.png', 'roughness.png'), maps):
+        Image.fromarray(np.rint(data * 255).astype(np.uint8)).save(args.out / name)
+
+
+if __name__ == '__main__':
+    main()
