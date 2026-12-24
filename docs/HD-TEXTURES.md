@@ -102,3 +102,9 @@ roughness.png after the corresponding original map hashes, each with a
 DDS takes precedence. Use linear BC7_UNORM if encoding these maps.
 Only use this for materials verified to use XY in RG and roughness in R.
 The tool changes shading and leaves mesh silhouettes unchanged.
+
+For a patterned atlas, keep the original normals and feed a separate
+surface sample to the tool with `--detail-radius 6`. This subtracts broad
+illumination before adding fine relief, so garment markings and stone
+boundaries keep their existing shapes. The radius is in input pixels.
+Use a seamless input for repeated materials and inspect the tile edges.

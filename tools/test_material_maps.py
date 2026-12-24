@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from za.material_maps import bake
+from za.material_maps import bake, microdetail
 
 
 class MaterialMaps(unittest.TestCase):
@@ -17,6 +17,18 @@ class MaterialMaps(unittest.TestCase):
         np.testing.assert_allclose(n[..., :2], self.n)
         np.testing.assert_allclose(r[..., 0], self.r)
         self.assertFalse(n[..., 2].any() or r[..., 1:].any())
+
+    def test_uniform_detail_is_neutral(self):
+        np.testing.assert_allclose(microdetail(self.r, 3), .5, atol=1e-6)
+        with self.assertRaises(ValueError):
+            microdetail(self.r, -1)
+
+    def test_detail_rejects_broad_shading(self):
+        h = np.tile(np.linspace(0, 1, 256, dtype=np.float32), (32, 1))
+        detail = microdetail(h, 4)
+        self.assertLess(float(detail[:, 32:-32].std()), .005)
+        h[::2] += .1 * (1 - h[::2])
+        self.assertGreater(float(microdetail(h, 4)[:, 32:-32].std()), .04)
 
     def test_edges(self):
         self.h[0, :] = 1

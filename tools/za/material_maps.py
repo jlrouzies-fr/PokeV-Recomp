@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 
 def bake(height, normal, roughness, strength, variation, wrap=False, flip_y=False):
@@ -32,6 +32,17 @@ def field(path, size, mode):
                           dtype=np.float32) / 255
 
 
+def microdetail(height, radius):
+    """Remove broad shading from a separate surface sample before atlas use."""
+    if radius <= 0 or not np.isfinite(radius):
+        raise ValueError('detail radius must be positive and finite')
+    image = Image.fromarray(np.rint(height * 255).astype(np.uint8))
+    low = np.asarray(image.filter(ImageFilter.GaussianBlur(radius)), dtype=np.float32) / 255
+    band = height - low
+    # Limit gain on nearly uniform samples to avoid amplifying quantization.
+    return np.clip(.5 + (band - band.mean()) * (.1 / max(.035, float(band.std()))), 0, 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('height', type=Path, help='8-bit height or albedo used as a luminance proxy')
@@ -42,10 +53,13 @@ def main():
     parser.add_argument('--variation', type=float, default=0.0, help='roughness change from white to black')
     parser.add_argument('--wrap', action='store_true', help='take gradients across tile edges')
     parser.add_argument('--flip-y', action='store_true', help='reverse the added vertical slope')
+    parser.add_argument('--detail-radius', type=float, help='remove shading broader than this blur radius')
     args = parser.parse_args()
     with Image.open(args.height) as src:
         size = src.size
         height = np.asarray(src.convert('L'), dtype=np.float32) / 255
+    if args.detail_radius is not None:
+        height = microdetail(height, args.detail_radius)
     normal = (field(args.normal, size, 'RGB') if args.normal else
               np.full((*height.shape, 2), .5, dtype=np.float32))
     rough = (field(args.roughness, size, 'RGB')[..., 0] if args.roughness else
