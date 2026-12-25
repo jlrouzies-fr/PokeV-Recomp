@@ -291,6 +291,39 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texture(t, uv); }\n";
     }
+    if (!strcmp(name, "pastel.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 450\n"
+            "layout(binding=0) uniform sampler2D depthTex;\n"
+            "layout(binding=1) uniform sampler2D scene;\n"
+            "layout(push_constant) uniform Grade { vec4 cfg; vec4 pad; } pc;\n"
+            "layout(location=0) out vec4 result;\n"
+            "void main(){\n"
+            "    ivec2 px=ivec2(gl_FragCoord.xy);\n"
+            "    vec4 raw=texelFetch(scene,px,0);\n"
+            "    vec3 c=raw.rgb;\n"
+            "    float z=texelFetch(depthTex,px,0).r;\n"
+            "    float distanceZ=pc.cfg.y/max(z,1e-6);\n"
+            "    float farMix=smoothstep(12.0,95.0,distanceZ);\n"
+            "    float y=dot(c,vec3(.24,.67,.09));\n"
+            "    float leaf=smoothstep(.02,.22,c.g-max(c.r,c.b));\n"
+            "    float sky=smoothstep(.04,.40,c.b-c.r)*smoothstep(.24,.70,c.g);\n"
+            "    float red=smoothstep(.04,.32,c.r-max(c.g,c.b));\n"
+            "    vec3 ink=vec3(.140,.143,.206);\n"
+            "    vec3 paper=vec3(.982,.956,.918);\n"
+            "    float tone=y+.038*sin(3.141593*y);\n"
+            "    vec3 base=mix(ink,paper,tone);\n"
+            "    float chroma=.69+.08*red-.075*leaf-.08*sky;\n"
+            "    vec3 col=base+(c-y)*chroma;\n"
+            "    col+=leaf*vec3(.058,.013,-.050);\n"
+            "    col+=sky*vec3(.014,-.018,.046);\n"
+            "    vec3 mist=vec3(.747,.743,.855);\n"
+            "    col=mix(col,mist,farMix*(.26-.16*smoothstep(.78,.97,y)));\n"
+            "    float fade=smoothstep(0.0,.085,max(max(c.r,c.g),c.b));\n"
+            "    result=vec4(mix(c,clamp(col,0.0,1.0),pc.cfg.x*fade),raw.a);\n"
+            "}\n";
+    }
     // ---- HDR output (F1 > Video > HDR; exec.c vk_hdr_encode): the window's SDR image -> its HDR10 / scRGB image.
     // Everything is paper white bright (cfg.x, in scRGB units of 80 nits) except the game's highlights: above the knee
     // (cfg.z, linear, on the brightest channel) the scene brightens smoothly up to the peak (cfg.y x paper white) - an

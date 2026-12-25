@@ -10491,7 +10491,7 @@ static VkImageView post_view(TexBackend *d) {
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8)
 // (3: DLAA's output as sRGB, dlaa_raw_in; 4: its output of the scene's light, fsr2_scene_on; 5-8 pv_resolve's)
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    static TexBackend img[10];  // slot 9: neural rendering output
+    static TexBackend img[11];  // 9: neural output, 10: optional SDR palette pass
     TexBackend *d = &img[i];
     // (the format too: slot 4's follows the scene's light - B10G11R11 and RGBA16F aren't copy-compatible, and the
     // views and NGX's resource description are made from d->format)
@@ -10601,10 +10601,11 @@ static bool fsr2_early_on(void) {
 // chain (a quarter-size copy, 74423e2600 - fsr2_small) or, without one, the game's post-processing pass (depth of
 // field, bloom and the lens: 7442358400; with nothing to compose, the tone map itself). The picture's own resolve
 // (fsr2_early_on, the copy) then has nothing left to do. LARECOMP_DLAA_SCENE=0: resolved at the picture, as before
+static float pastel_strength(void);
 static bool fsr2_scene_on(void) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_DLAA_SCENE") || atoi(ENV("LARECOMP_DLAA_SCENE")) != 0;
-    return on && g_settings.taa == TAA_DLAA && !vk_nr_available() && vk_dlaa_scene_available();  // (not once its HDR feature failed: the picture's resolve)
+    return on && g_settings.taa == TAA_DLAA && !vk_nr_available() && !pastel_strength() && vk_dlaa_scene_available();  // (not once its HDR feature failed: the picture's resolve)
 }
 // The smaller reads of the scene's light. Resolved at the post-processing pass, the bloom's chain before it (a
 // quarter-size copy of the light, then smaller ones, each blurred) still read the jittered light: at a quarter size
@@ -10631,6 +10632,17 @@ static bool fsr2_reads(Prog *pr, NvnTexture *t) {
     for (int i = 0; t && pr && pr->fi && i < pr->fi->ntex; i++) if (frag_tex(pr, i) == t) return true;
     return false;
 }
+static float pastel_strength(void) {
+    static int value = -1;
+    if (value < 0) {
+        const char *opt = ENV("LARECOMP_PASTEL");
+        int strength = opt ? atoi(opt) : 0;
+        value = strength < 0 ? 0 : strength > 100 ? 100 : strength;
+    }
+    return value * .01f;
+}
+
+static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageView depth, float near_z);
 static bool fsr2_copy(Prog *pr) {
     extern uint64_t vk_frame_counter(void);
     uint64_t f = vk_frame_counter();
@@ -10899,6 +10911,8 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
             }
         }
     }
+    if (early && !hdr && dlaa_raw && pastel_strength() > 0)
+        ob = pastel_pass(cb, ob, zv, fr.near_z);
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     if (dst) renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
@@ -11220,6 +11234,28 @@ static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
 static const float *post_pc_big;  // (GTAO) 32 floats pushed instead of pc's 8
 static bool post_mips_last;  // (water) inputs 3 and 6 sampled with their mip levels (the others: level 0 only)
 static bool post_nearest_first;  // (SSPR's hash) input 0 can't be filtered: its format is an integer one
+
+// Only grade the resolved, encoded scene. Its later copy still receives the
+// untouched interface. A separate target avoids sampling the current attachment.
+static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageView depth, float near_z) {
+    TexBackend *dst = fsr2_image(10, VK_FORMAT_R8G8B8A8_UNORM, color->width, color->height,
+                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (!dst) return color;
+    VkImageView inputs[] = {depth, post_view(color)};
+    float pc[8] = {pastel_strength(), near_z};
+    bool nearest = post_nearest_first;
+    post_nearest_first = true;
+    post_pass(cb, "pastel.frag", inputs, 2, dst, pc, false);
+    post_nearest_first = nearest;
+    vk_full_barrier(cb);
+    static bool logged;
+    if (!logged) {
+        LOG("[pastel] pre-HUD grade %.2f at %ux%u, near %.4f\n", pc[0], color->width, color->height, near_z);
+        logged = true;
+    }
+    return dst;
+}
+
 static VkSampler post_mip_sampler(void) {
     static VkSampler s;
     if (!s) {

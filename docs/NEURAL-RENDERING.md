@@ -29,3 +29,20 @@ For an outdoor test with a saved frame, use the following command.
     python tools/test_dlssnr.py path/to/test.log --strict
 
 Add --path-height if testing a compatible stepping-stone texture pack.
+
+## Optional pastel palette
+
+Set LARECOMP_PASTEL to an integer from 0 to 100 before launch. The
+default is 0. Start at 60 for a lighter touch or 90 for a stronger grade.
+The pass needs the Vulkan DLAA picture resolve with raw sRGB input and
+the pre-interface copy enabled. It works with or without neural rendering.
+It moves DLAA to the tone-mapped picture if necessary. If the renderer
+cannot identify a compatible pre-interface picture it skips the grade.
+
+The shader selectively softens green and cyan, preserves more red in
+characters, and adds a violet tint with distance. Black fades stay black.
+The filter runs after neural rendering and before the interface. It does
+not replace textures or change the Windows display profile. Look for
+[pastel] pre-HUD grade in the log. To validate a recorded test run:
+
+    python tools/test_pastel.py --log path/to/test.log
