@@ -7,7 +7,7 @@
 // geometry stage requires no extra descriptors, push constants or bindings.
 static const char vertex_tail[] =
     "layout(location=2) out vec4 grassUp;\n"
-    "void main(){ grassOriginal(); grassUp = uintBitsToFloat(cb5[1]); }\n";
+    "void main(){ shellOriginal(); grassUp = uintBitsToFloat(cb5[1]); }\n";
 
 const char *grass_geometry(void) {
     return
@@ -47,7 +47,7 @@ static const char fragment_tail[] =
     "  q+=dot(q,q.yzx+33.33); return fract((q.xx+q.yz)*q.zy);\n"
     "}\n"
     "void main(){\n"
-    "  grassOriginal();\n"
+    "  shellOriginal();\n"
     "  float t=grassLayer;\n"
     "  float green=c1.g-max(c1.r,c1.b);\n"
     "  float weight=smoothstep(.008,.045,green)*(1.0-smoothstep(7.0,16.0,1.0/gl_FragCoord.w));\n"
@@ -65,14 +65,14 @@ static const char fragment_tail[] =
     "  }else c1.rgb*=1.0-.33*weight;\n"
     "}\n";
 
-static char *wrap(const char *source, const char *tail) {
+char *shell_wrap(const char *source, const char *tail) {
     const char *entry = strstr(source, "void main()");
-    if (!entry || strstr(entry + 1, "void main()") || strstr(source, "grassOriginal")) return NULL;
+    if (!entry || strstr(entry + 1, "void main()") || strstr(source, "shellOriginal")) return NULL;
     size_t n = (size_t)(entry - source);
     char *result = malloc(strlen(source) + strlen(tail) + 32);
     if (!result) return NULL;
     memcpy(result, source, n);
-    strcpy(result + n, "void grassOriginal()");
+    strcpy(result + n, "void shellOriginal()");
     strcat(result, entry + strlen("void main()"));
     strcat(result, "\n");
     strcat(result, tail);
@@ -86,7 +86,7 @@ bool grass_sources(uint64_t hash, uint32_t outputs, const char *vert, const char
         !vert || !frag || !strstr(vert, "out vec4 v1;") || !strstr(vert, "cb5[1][3]") ||
         !strstr(frag, "in vec4 v1;") || !strstr(frag, "out vec4 c1;") ||
         !strstr(frag, "uniform sampler2DArray t4;") || strstr(frag, "early_fragment_tests")) return false;
-    char *v = wrap(vert, vertex_tail), *f = wrap(frag, fragment_tail);
+    char *v = shell_wrap(vert, vertex_tail), *f = shell_wrap(frag, fragment_tail);
     if (!v || !f) { free(v); free(f); return false; }
     *out_vert = v;
     *out_frag = f;

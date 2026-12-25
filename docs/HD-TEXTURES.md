@@ -163,3 +163,17 @@ return to the original terrain pass.
 Run `python tools/test_grass.py` to check the shader selection guards.
 Install glslc and spirv-val to also compile and validate the generated
 stages against synthetic inputs.
+
+## Short fur and down
+
+Set `LARECOMP_FUR_SHELLS=1` to try the experimental coat on Sprigatito
+and Quaxly. The option defaults to off and works independently of the
+grass setting. The Vulkan renderer checks the body shader and the
+original albedo hash for each draw. Other creatures using the same
+shader keep their original silhouettes.
+
+The geometry follows skinned normals and fades out between 5 and 10
+game units. The pattern is fixed to the model UVs. These layers can
+show aliasing, especially at seams. They use the existing material
+lighting and do not extend the shadow caster. Run
+`python tools/test_grass.py` to check both shell effects.

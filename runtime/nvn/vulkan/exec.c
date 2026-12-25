@@ -24,6 +24,7 @@
 #include "gpu_trace.h"
 #include "layer_gs.h"
 #include "grass.h"
+#include "fur.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -2322,7 +2323,7 @@ typedef struct {
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
-    uint64_t grass_hash;     // only for opt-in terrain shells, before prepared code is released
+    uint64_t shell_hash;     // only for opt-in surface shells, before prepared code is released
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
     VkBindingInfo binds[MAX_BIND];
     int nbinds;
@@ -2463,17 +2464,19 @@ static void compile_program(void *arg) {
     }
     uint32_t *sv = NULL, *sf = NULL;
     char *gv = NULL, *gf = NULL;
-    if (p->grass_hash && grass_sources(p->grass_hash, p->vi->out_mask, p->vi->msl, p->fi->msl, &gv, &gf)) {
-        sv = vk_glsl_to_spirv(gv, STAGE_VERTEX, "grass vs", &nv);
-        if (sv) sf = vk_glsl_to_spirv(gf, STAGE_FRAGMENT, "grass fs", &nf);
-        if (sf) p->gs = vk_compile_glsl(grass_geometry(), STAGE_GEOMETRY, "grass gs");
+    bool coat = p->shell_hash == FUR_SHADER_HASH;
+    if (p->shell_hash && (coat ? fur_sources(p->vi->out_mask, p->vi->msl, p->fi->msl, &gv, &gf)
+                               : grass_sources(p->shell_hash, p->vi->out_mask, p->vi->msl, p->fi->msl, &gv, &gf))) {
+        sv = vk_glsl_to_spirv(gv, STAGE_VERTEX, "shell vs", &nv);
+        if (sv) sf = vk_glsl_to_spirv(gf, STAGE_FRAGMENT, "shell fs", &nf);
+        if (sf) p->gs = vk_compile_glsl(coat ? fur_geometry() : grass_geometry(), STAGE_GEOMETRY, "shell gs");
         free(gv);
         free(gf);
         if (!p->gs) {
             free(sv); free(sf);
             sv = sf = NULL;
-            LOG("[grass] shader compilation failed, keeping original terrain\n");
-        } else LOG("[grass] shells enabled on %016llx\n", (unsigned long long)p->grass_hash);
+            LOG("[shell] shader compilation failed, keeping original surface\n");
+        } else LOG("[%s] shells enabled on %016llx\n", coat ? "fur" : "grass", (unsigned long long)p->shell_hash);
     }
     if (!sv) {
         sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
@@ -2629,9 +2632,11 @@ static bool translate_program_now(Prog *p) {
         return false;
     }
     const char *grass = ENV("LARECOMP_GRASS_SHELLS");
-    if (grass && atoi(grass) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230 &&
-        p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;"))
-        p->grass_hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
+    const char *fur = ENV("LARECOMP_FUR_SHELLS");
+    bool terrain = grass && atoi(grass) && p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;");
+    bool body = fur && atoi(fur) && p->vi->out_mask == 13 && p->fi->ntex >= 5;
+    if ((terrain || body) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230)
+        p->shell_hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
     sess_put_masked(p);
     return true;
@@ -8802,8 +8807,16 @@ static void draw_(CmdRec *r, bool indexed) {
     alias_draw_check();
     resolve_feedback(pr);
     snap_reason = "draw-depthwrite";
-    bool grass_depth = pr->grass_hash && pr->gs && st.ds[0] && compare_fn(st.ds[2]) == VK_COMPARE_OP_EQUAL;
-    if (st.rt.depth && (grass_depth || (st.ds[0] && st.ds[1]) || draw_writes_stencil())) snapshots_invalidate(st.rt.depth);
+    float coat_row[4] = {1, 1, 0, 0};
+    bool coat = pr->shell_hash == FUR_SHADER_HASH && pr->gs;
+    if (coat) {
+        NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[4]);
+        const TexBackend *b = tex ? tex->backend : NULL;
+        if (b) coat_row[2] = fur_length(b->data_hash);
+    }
+    bool shell_depth = pr->shell_hash && pr->gs && (!coat || coat_row[2] > 0) &&
+                       st.ds[0] && compare_fn(st.ds[2]) == VK_COMPARE_OP_EQUAL;
+    if (st.rt.depth && (shell_depth || (st.ds[0] && st.ds[1]) || draw_writes_stencil())) snapshots_invalidate(st.rt.depth);
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
@@ -8856,9 +8869,9 @@ static void draw_(CmdRec *r, bool indexed) {
     uint8_t restart = g_vkc.no_eds2 && st.prim_restart && native && (mode == 3 || mode == 5);  // (as SS_PRE below)
     FixedState fx;
     fixed_state(&fx, vkey.flip_x, vkey.flip_y, native, topo);
-    // The depth pre-pass contains the original terrain only. Allow the raised
-    // grass samples in front of it and keep their depth for later lighting.
-    if (grass_depth && fx.dt) {
+    // The depth pre-pass contains the original surface only. Allow the raised
+    // shell samples in front of it and keep their depth for later lighting.
+    if (shell_depth && fx.dt) {
         fx.dop = VK_COMPARE_OP_GREATER_OR_EQUAL;
         fx.dw = 1;
         fx.equal_tol = 0;
@@ -9062,7 +9075,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_dyn += SDL_GetTicksNS() - prof_td_;
     PROF_T0();
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
-    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
+    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, coat ? coat_row : NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
     uint32_t nv_dyn = ndyn;  // (the vertex set's share of the offsets: objmv_capture and planar_capture swap that set)
     PROF_ADD(prof_sets);
     VkDescriptorImageInfo fii[64];
