@@ -9109,7 +9109,7 @@ static void draw_(CmdRec *r, bool indexed) {
     PROF_T0();
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
     float capture_row[4] = {1, 1, 0, 0};
-    if (pr->capture_slots && st.rt.ncolor >= 4 && vk_frame_counter() + 1 == vk_ray_capture_frame)
+    if (pr->capture_slots && st.rt.ncolor >= 4 && vk_ray_capture_due(vk_frame_counter() + 1))
         capture_row[2] = 1;
     const float *vertex_row = coat ? coat_row : pr->capture_slots ? capture_row : NULL;
     VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, vertex_row, NULL, 0, 0, 0, NULL, dyn, &ndyn);
@@ -11391,7 +11391,7 @@ static void gtao_before_lighting(Prog *pr) {
                           ne ? ne->tex->height : 0, nv ? "used" : "not used (the depth's)");
     }
     VkImageView in[2] = {dv, nv ? nv : dv};
-    uint64_t scene = nv && g_vk.ray_query ? vk_ray_scene_address() : 0;
+    uint64_t scene = nv && g_vk.ray_query ? vk_ray_scene_address(pc) : 0;
     if (scene) {
         // Only the raw AO shader has two spare words (cam.w and the later
         // compositing strength). Preserve the shared push block for all other passes.

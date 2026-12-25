@@ -1,9 +1,40 @@
 #include "nvn/vulkan/ray_capture.h"
+#include "nvn/vulkan/ray_view.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+static void test_refresh(void) {
+    RayView view = {0}, previous = {0};
+    float pc[32] = {0};
+    assert(!ray_view_update(&view, 1, pc));
+    pc[0] = 2;
+    pc[16] = NAN;
+    assert(!ray_view_update(&view, 1, pc));
+    pc[16] = 10;
+    assert(ray_view_update(&view, 50, pc));
+    assert(ray_needs_refresh(&previous, &view));
+    previous = view;
+    assert(!ray_needs_refresh(&previous, &view));
+    pc[16] += 4;
+    assert(ray_view_update(&view, 73, pc));
+    assert(!ray_needs_refresh(&previous, &view));
+    assert(ray_view_update(&view, 74, pc));
+    assert(ray_needs_refresh(&previous, &view));
+    pc[16] = 10;
+    pc[0] = 5;
+    assert(ray_view_update(&view, 80, pc));
+    assert(!ray_needs_refresh(&previous, &view));
+    pc[2] = 5;
+    assert(ray_view_update(&view, 81, pc));
+    assert(ray_needs_refresh(&previous, &view));
+    pc[2] = 0;
+    assert(ray_view_update(&view, 290, pc));
+    assert(ray_needs_refresh(&previous, &view));
+}
+
 int main(void) {
+    test_refresh();
     const char *vert =
         "#version 460\n"
         "layout(set=0,binding=5) uniform Camera { uvec4 cb5[16]; };\n"

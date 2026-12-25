@@ -2,6 +2,8 @@
 // Use the actual game's device, queue and shader compiler. No guest data.
 #include "vk.h"
 #include "ray_scene.h"
+#include "ray_view.h"
+#include <stdatomic.h>
 #include "record.h"
 #include <stdlib.h>
 #include <string.h>
@@ -221,14 +223,24 @@ done:
 uint64_t vk_ray_capture_frame;
 static RayBuffer capture;
 static uint64_t captured_seq;
-static bool reported;
+static bool refresh, ray_ao;
+static _Atomic uint64_t target;
+static RayView current, last_attempt;
+static uint64_t retry_after;
+
+bool vk_ray_capture_due(uint64_t frame) {
+    return frame && frame == atomic_load_explicit(&target, memory_order_relaxed);
+}
 enum { CAPACITY = 131072, HEADER_BYTES = 16, TRI_BYTES = 48 };
 
 void vk_ray_capture_init(void) {
     const char *opt = ENV("LARECOMP_RAY_CAPTURE_FRAME");
-    if (!opt || !*opt) return;
-    long long frame = strtoll(opt, NULL, 10);
-    if (frame <= 0) return;
+    const char *ao = ENV("LARECOMP_RAY_AO"), *follow = ENV("LARECOMP_RAY_REFRESH");
+    ray_ao = ao && atoi(ao);
+    refresh = ray_ao && follow && atoi(follow);
+    long long frame = opt && *opt ? strtoll(opt, NULL, 10) : 0;
+    if (frame <= 0 && !refresh) return;
+    if (frame <= 0) frame = 1;
     VkPhysicalDeviceFeatures f;
     vkGetPhysicalDeviceFeatures(g_vk.phys, &f);
     if (!f.vertexPipelineStoresAndAtomics) return;
@@ -239,6 +251,7 @@ void vk_ray_capture_init(void) {
     memcpy(capture.mapped, header, sizeof header);
     if (vmaFlushAllocation(g_vk.vma, capture.allocation, 0, HEADER_BYTES) != VK_SUCCESS) goto fail;
     vk_ray_capture_frame = (uint64_t)frame;
+    target = vk_ray_capture_frame;
     LOG("[ray] geometry capture scheduled at frame %lld\n", frame);
     return;
 fail:
@@ -251,69 +264,134 @@ VkDescriptorBufferInfo vk_ray_capture_info(void) {
     return (VkDescriptorBufferInfo){capture.buffer, 0, HEADER_BYTES + CAPACITY * TRI_BYTES};
 }
 
-static RayAccel world_blas, world_tlas;
-static VkDeviceAddress world_address;
+typedef struct {
+    RayAccel blas, tlas;
+    VkDeviceAddress address;
+    RayView view;
+} World;
 
-uint64_t vk_ray_scene_address(void) { return world_address; }
+typedef struct {
+    World world;
+    RayBuffer instance;
+    VkCommandPool pool;
+    uint64_t seq;
+} WorldBuild;
+
+static World active, retiring;
+static WorldBuild building;
+static uint64_t retire_seq;
+
+uint64_t vk_ray_scene_address(const float *camera) {
+    if (!vk_ray_capture_frame || !ray_ao) return 0;
+    if (!ray_view_update(&current, vk_frame_counter() + 1, camera)) return 0;
+    if (active.view.frame && ray_distance2(&active.view, &current) > 24 * 24) return 0;
+    return active.address;
+}
+
+static void drop_world(World *w) {
+    ray_drop(&w->tlas);
+    ray_drop(&w->blas);
+    *w = (World){0};
+}
+
+static void release_build(void) {
+    if (building.pool) vkDestroyCommandPool(g_vk.dev, building.pool, NULL);
+    ray_free(&building.instance);
+    drop_world(&building.world);
+    building = (WorldBuild){0};
+}
+
+static bool clear_count(void) {
+    memset(capture.mapped, 0, sizeof(uint32_t));
+    return vmaFlushAllocation(g_vk.vma, capture.allocation, 0, HEADER_BYTES) == VK_SUCCESS;
+}
 
 // backend_reset already drained both the recorder and the GPU.
 void vk_ray_scene_reset(void) {
-    world_address = 0;
-    ray_drop(&world_tlas);
-    ray_drop(&world_blas);
-    world_blas = world_tlas = (RayAccel){0};
-    captured_seq = 0;
-    reported = false;
-    if (capture.mapped) {
-        memset(capture.mapped, 0, sizeof(uint32_t));
-        vmaFlushAllocation(g_vk.vma, capture.allocation, 0, HEADER_BYTES);
-    }
+    drop_world(&active);
+    drop_world(&retiring);
+    release_build();
+    retire_seq = captured_seq = retry_after = 0;
+    current = last_attempt = (RayView){0};
+    target = capture.mapped && clear_count() ? vk_ray_capture_frame : 0;
 }
 
-// One static capture per session. Build only after its timeline value
-// completed. Use a private command pool so recording never aliases a game pool.
+// Record into a private secondary and hand it to the normal submit path.
+// The recorder copies the command buffer handle. Keep the pool, instance
+// and scratch buffers alive until this submission's timeline value passes.
 static bool ray_build_world(uint32_t count) {
     VkDevice dev = g_vk.dev;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    RayBuffer instance = {0};
+    World *w = &building.world;
+    w->view = last_attempt;
     VkCommandPoolCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .queueFamilyIndex = g_vk.qfam, .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT};
-    if (vkCreateCommandPool(dev, &ci, NULL, &pool) != VK_SUCCESS) return false;
+    if (vkCreateCommandPool(dev, &ci, NULL, &building.pool) != VK_SUCCESS) return false;
     VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        .commandPool = building.pool, .level = VK_COMMAND_BUFFER_LEVEL_SECONDARY, .commandBufferCount = 1};
     VkCommandBuffer cmd;
-    if (vkAllocateCommandBuffers(dev, &ai, &cmd) != VK_SUCCESS) goto done;
+    if (vkAllocateCommandBuffers(dev, &ai, &cmd) != VK_SUCCESS) goto fail;
+    VkCommandBufferInheritanceInfo inherit = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) goto done;
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, .pInheritanceInfo = &inherit};
+    if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) goto fail;
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT,
                          VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1, &barrier, 0, NULL, 0, NULL);
-    if (!ray_buffer(&instance, sizeof(VkAccelerationStructureInstanceKHR),
-                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true)) goto done;
-    if (!ray_scene_build(cmd, &world_blas, &world_tlas, &instance, capture.addr + HEADER_BYTES,
-                         16, count, 0.0f)) goto done;
-    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) goto done;
-    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
-    rec_drain();
-    if (vkQueueSubmit(g_vk.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS) goto done;
-    VK_CHECK(vkQueueWaitIdle(g_vk.queue));
+    if (!ray_buffer(&building.instance, sizeof(VkAccelerationStructureInstanceKHR),
+                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true)) goto fail;
+    if (!ray_scene_build(cmd, &w->blas, &w->tlas, &building.instance, capture.addr + HEADER_BYTES,
+                         16, count, 0.0f)) goto fail;
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) goto fail;
     VkAccelerationStructureDeviceAddressInfoKHR address = {
-        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, .accelerationStructure = world_tlas.handle};
-    world_address = ray_vkGetAccelerationStructureDeviceAddressKHR(dev, &address);
-done:
-    vkDestroyCommandPool(dev, pool, NULL);
-    ray_free(&instance);
-    ray_free(&world_blas.scratch);
-    ray_free(&world_tlas.scratch);
-    world_blas.scratch = world_tlas.scratch = (RayBuffer){0};
-    return world_address != 0;
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, .accelerationStructure = w->tlas.handle};
+    w->address = ray_vkGetAccelerationStructureDeviceAddressKHR(dev, &address);
+    if (!w->address) goto fail;
+    rec_CmdExecuteCommands(vk_cmd(), 1, &cmd);
+    building.seq = vk_pending_seq();
+    return true;
+fail:
+    release_build();
+    return false;
+}
+
+static void publish_world(void) {
+    retiring = active;
+    // The old structure may still be read by lighting earlier in this frame.
+    if (retiring.address) retire_seq = vk_pending_seq();
+    active = building.world;
+    building.world = (World){0};
+    release_build();
+    ray_free(&active.blas.scratch);
+    ray_free(&active.tlas.scratch);
+    active.blas.scratch = active.tlas.scratch = (RayBuffer){0};
+    LOG("[ray] scene ready from frame %llu\n", (unsigned long long)active.view.frame);
 }
 
 void vk_ray_capture_present(uint64_t frame) {
-    if (reported || frame < vk_ray_capture_frame) return;
+    uint64_t done = (retire_seq || building.seq || captured_seq) ? vk_completed_seq() : 0;
+    if (retire_seq) {
+        if (done < retire_seq) return;
+        drop_world(&retiring);
+        retire_seq = 0;
+    }
+    if (building.seq) {
+        if (done >= building.seq) publish_world();
+        return;
+    }
     if (!captured_seq) {
+        uint64_t due = target;
+        if (!due) {
+            if (refresh && frame >= retry_after && current.frame == frame + 1 &&
+                ray_needs_refresh(&last_attempt, &current) && clear_count()) {
+                target = frame + 2;
+            }
+            return;
+        }
+        if (frame + 1 < due) return;
+        target = 0;
+        last_attempt = current;
+        retry_after = frame + 24;
         VkMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
             .srcStageMask = VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT, .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
             .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
@@ -322,12 +400,16 @@ void vk_ray_capture_present(uint64_t frame) {
         captured_seq = vk_pending_seq();
         return;
     }
-    if (vk_completed_seq() < captured_seq) return;
-    reported = true;
+    if (done < captured_seq) return;
+    captured_seq = 0;
     if (vmaInvalidateAllocation(g_vk.vma, capture.allocation, 0, VK_WHOLE_SIZE) != VK_SUCCESS) return;
     uint32_t count = *(uint32_t *)capture.mapped;
     uint32_t kept = count < CAPACITY ? count : CAPACITY;
-    if (!kept) { LOG("[ray] no captured triangles\n"); return; }
+    if (!kept) {
+        last_attempt = (RayView){0};
+        LOG("[ray] no captured triangles\n");
+        return;
+    }
     float *pos = (float *)capture.mapped + 4;
     float low[3] = {1e5f,1e5f,1e5f}, high[3] = {-1e5f,-1e5f,-1e5f};
     for (uint32_t i = 0; i < kept * 3; i++)
@@ -338,6 +420,5 @@ void vk_ray_capture_present(uint64_t frame) {
         }
     LOG("[ray] captured %u/%u triangles bounds (%.3f %.3f %.3f) to (%.3f %.3f %.3f)\n",
         kept, count, low[0], low[1], low[2], high[0], high[1], high[2]);
-    const char *ao = ENV("LARECOMP_RAY_AO");
-    if (ao && atoi(ao)) LOG("[ray] static scene build %s\n", ray_build_world(kept) ? "ready" : "failed");
+    if (ray_ao && !ray_build_world(kept)) LOG("[ray] scene build failed\n");
 }
