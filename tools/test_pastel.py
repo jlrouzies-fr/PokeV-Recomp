@@ -8,7 +8,11 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--log', type=Path)
+parser.add_argument('--wash', type=int, choices=range(101), metavar="0..100",
+                    help="check the requested wash strength in a captured log")
 args = parser.parse_args()
+if args.wash is not None and not args.log:
+    parser.error("--wash requires --log")
 source = (Path(__file__).resolve().parents[1] / 'runtime/nvn/vulkan/shaders.c').read_text(encoding='utf8')
 body = source.split('if (!strcmp(name, "pastel.frag")) {', 1)[1].split('\n    }', 1)[0]
 shader = ''.join(ast.literal_eval(line.strip().rstrip(';')) for line in body.splitlines()
@@ -30,4 +34,10 @@ if args.log:
         raise SystemExit('Incomplete validation run or wrong screenshot size')
     if 'VUID-' in log or 'validation error' in log:
         raise SystemExit('Validation failure')
-    print(grade[0])
+    if args.wash is not None:
+        wash = re.search(r'\[pastel\] pre-HUD grade [^\n]+wash (\d+\.\d+)', log)
+        if not wash or round(100 * float(wash[1])) != args.wash:
+            raise SystemExit('Missing or incorrect wash strength')
+        print(wash[0])
+    else:
+        print(grade[0])

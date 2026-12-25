@@ -46,3 +46,20 @@ not replace textures or change the Windows display profile. Look for
 [pastel] pre-HUD grade in the log. To validate a recorded test run:
 
     python tools/test_pastel.py --log path/to/test.log
+
+### Foliage and distant scenery
+
+With the pastel palette active, set LARECOMP_WASH from 0 to 100. Zero
+(the default) keeps the palette alone. Try 90 for broad foliage strokes
+and softer distant silhouettes. The overall pastel strength also applies
+to this effect.
+
+The pass uses the scene stencil to skip marked characters and identify
+foliage. It also picks up unmarked greens beyond the foreground. Depth
+and color differences reduce the contribution of neighboring pixels.
+The filter favors groups of similar tones in four overlapping regions.
+A light violet haze gradually softens distant surfaces. This is a
+screen-space effect, so fine leaves may still shimmer in motion and
+unmarked green objects can be affected.
+
+    python tools/test_pastel.py --log path/to/test.log --wash 90

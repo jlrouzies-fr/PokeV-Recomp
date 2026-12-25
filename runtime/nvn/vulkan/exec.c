@@ -10642,7 +10642,7 @@ static float pastel_strength(void) {
     return value * .01f;
 }
 
-static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageView depth, float near_z);
+static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageView depth, VkImageView stencil, float near_z);
 static bool fsr2_copy(Prog *pr) {
     extern uint64_t vk_frame_counter(void);
     uint64_t f = vk_frame_counter();
@@ -10912,7 +10912,7 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
         }
     }
     if (early && !hdr && dlaa_raw && pastel_strength() > 0)
-        ob = pastel_pass(cb, ob, zv, fr.near_z);
+        ob = pastel_pass(cb, ob, zv, sv, fr.near_z);
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     if (dst) renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
@@ -11233,24 +11233,31 @@ static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
 // sten / kind (g_vk.smaa_stencil): kind 1 clears sten and writes 1 where the pass draws, kind 2 draws only there
 static const float *post_pc_big;  // (GTAO) 32 floats pushed instead of pc's 8
 static bool post_mips_last;  // (water) inputs 3 and 6 sampled with their mip levels (the others: level 0 only)
-static bool post_nearest_first;  // (SSPR's hash) input 0 can't be filtered: its format is an integer one
+static int post_nearest_count;  // leading depth and integer inputs require point sampling
 
 // Only grade the resolved, encoded scene. Its later copy still receives the
 // untouched interface. A separate target avoids sampling the current attachment.
-static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageView depth, float near_z) {
+static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageView depth, VkImageView stencil, float near_z) {
     TexBackend *dst = fsr2_image(10, VK_FORMAT_R8G8B8A8_UNORM, color->width, color->height,
                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!dst) return color;
-    VkImageView inputs[] = {depth, post_view(color)};
-    float pc[8] = {pastel_strength(), near_z};
-    bool nearest = post_nearest_first;
-    post_nearest_first = true;
-    post_pass(cb, "pastel.frag", inputs, 2, dst, pc, false);
-    post_nearest_first = nearest;
+    static int wash = -1;
+    if (wash < 0) {
+        const char *opt = ENV("LARECOMP_WASH");
+        int strength = opt ? atoi(opt) : 0;
+        wash = strength < 0 ? 0 : strength > 100 ? 100 : strength;
+    }
+    VkImageView inputs[] = {depth, stencil, post_view(color)};
+    float pc[8] = {pastel_strength(), near_z, wash * .01f, color->height / 1080.f};
+    int nearest = post_nearest_count;
+    post_nearest_count = 2;
+    post_pass(cb, "pastel.frag", inputs, 3, dst, pc, false);
+    post_nearest_count = nearest;
     vk_full_barrier(cb);
     static bool logged;
     if (!logged) {
-        LOG("[pastel] pre-HUD grade %.2f at %ux%u, near %.4f\n", pc[0], color->width, color->height, near_z);
+        LOG("[pastel] pre-HUD grade %.2f at %ux%u, near %.4f, wash %.2f\n",
+            pc[0], color->width, color->height, near_z, pc[2]);
         logged = true;
     }
     return dst;
@@ -11297,7 +11304,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     VkDescriptorImageInfo ii[7];  // (up to 7 inputs: the water's reflections take 7)
     VkWriteDescriptorSet w[7];
     for (int i = 0; i < n; i++) {
-        ii[i] = (VkDescriptorImageInfo){post_mips_last && (i == 3 || i == 6) ? post_mip_sampler() : vk_default_sampler(i != 5 && !(post_nearest_first && i == 0)), srcs[i],
+        ii[i] = (VkDescriptorImageInfo){post_mips_last && (i == 3 || i == 6) ? post_mip_sampler() : vk_default_sampler(i != 5 && i >= post_nearest_count), srcs[i],
                                         VK_IMAGE_LAYOUT_GENERAL};
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -12636,10 +12643,10 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
     memcpy(pc, wpc, sizeof pc);
     pc[28] = u[26], pc[31] = pl.y;
     const float *water_pc = post_pc_big;  // (the water pass's, in the middle of setting up)
-    post_pc_big = pc, post_nearest_first = true;
+    post_pc_big = pc, post_nearest_count = 1;
     VkImageView in[3] = {post_view(hb), cpre, dpre};
     post_pass_ex(cb, "sspr_resolve.frag", in, 3, cb2, NULL, true, NULL, 0);
-    post_pc_big = water_pc, post_nearest_first = false;
+    post_pc_big = water_pc, post_nearest_count = 0;
     *out = post_view(cb2), *y = pl.y;
     return true;
 }
