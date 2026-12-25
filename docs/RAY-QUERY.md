@@ -38,7 +38,36 @@ The log reports the number retained, the total attempted and world
 bounds after GPU completion. No mesh is written to disk. Coverage is
 partial and can include repeated draws. The capture reconstructs world
 positions from clip coordinates, so check precision before using it
-for close contact shadows. It does not feed a lighting pass yet.
+for close contact shadows.
 
 Run `python tools/test_ray_capture.py` to exercise the selection rules
 and compile and validate the generated stages with synthetic inputs.
+
+## Experimental static ray-traced ambient occlusion
+
+Enable ambient occlusion in the game settings and set all three variables
+before launch. Choose a capture frame when the desired environment is
+visible. Frame 940 is an example for an automated load from a save.
+
+```powershell
+$env:LARECOMP_RAY_QUERY = '1'
+$env:LARECOMP_RAY_CAPTURE_FRAME = '940'
+$env:LARECOMP_RAY_AO = '1'
+```
+
+The renderer builds a single static acceleration structure from the
+captured triangles. This can cause a one-time hitch. The log shows
+`[ray] static scene build ready` and then `[ray] world AO active` when
+the lighting pass uses the structure. Surfaces in the current depth
+buffer receive occlusion from four cosine-weighted rays per pixel.
+The shader uses the darker of the existing GTAO result and the attenuated
+ray visibility. It fades the ray contribution out between 23 and 36
+game units. The existing depth-aware filter smooths both contributions.
+
+This is a fixed-location experiment. Only selected environment geometry
+casts ray occlusion. Characters can receive it. Moving to a different
+area or loading another save can make the captured geometry obsolete.
+Restart to capture a new location. Leave the variables unset for regular
+play. Set `LARECOMP_GTAO_DEBUG=4` to inspect filtered ray visibility once
+the structure is ready. Run `python tools/test_ray_ao.py` to validate the
+raster and ray shader variants without running the game.

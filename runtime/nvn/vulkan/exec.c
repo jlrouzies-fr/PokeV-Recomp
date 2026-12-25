@@ -26,6 +26,7 @@
 #include "grass.h"
 #include "fur.h"
 #include "ray_capture.h"
+#include "ray_scene.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -11390,10 +11391,26 @@ static void gtao_before_lighting(Prog *pr) {
                           ne ? ne->tex->height : 0, nv ? "used" : "not used (the depth's)");
     }
     VkImageView in[2] = {dv, nv ? nv : dv};
-    post_pass(cb, nv ? "gtao_gn.frag" : "gtao.frag", in, nv ? 2 : 1, raw, NULL, false);
+    uint64_t scene = nv && g_vk.ray_query ? vk_ray_scene_address() : 0;
+    if (scene) {
+        // Only the raw AO shader has two spare words (cam.w and the later
+        // compositing strength). Preserve the shared push block for all other passes.
+        float rq[32];
+        memcpy(rq, pc, sizeof rq);
+        uint32_t lo = (uint32_t)scene, hi = (uint32_t)(scene >> 32);
+        memcpy(rq + 19, &lo, 4);
+        memcpy(rq + 21, &hi, 4);
+        post_pc_big = rq;
+        post_pass(cb, "gtao_rq.frag", in, 2, raw, NULL, false);
+        post_pc_big = pc;
+        static int logged;
+        if (!logged++) LOG("[ray] world AO active, camera %.3f %.3f %.3f\n", pc[16], pc[17], pc[18]);
+    } else post_pass(cb, nv ? "gtao_gn.frag" : "gtao.frag", in, nv ? 2 : 1, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), dv};
     post_pass(cb, "gtao_blur.frag", bin, 2, filt, NULL, false);
     post_pc_big = NULL;
+    // Display ray visibility as a filtered scalar like debug mode 1.
+    if (pc[30] == 4) pc[30] = 1;
     gtao.ao = pc[30] >= 2 ? post_view(raw) : post_view(filt);  // (debug views 2 / 3: unfiltered)
     gtao.depth = dv;
     static int nlog;

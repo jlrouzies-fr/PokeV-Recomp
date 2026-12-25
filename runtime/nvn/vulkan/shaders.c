@@ -603,11 +603,12 @@ static const char *builtin_src(const char *name, int *stage) {
     // came out as dark lines along it (2026-12-05); the game lights with smooth normals
     // gtao_nt.frag: with world normals as floats in t1 (exec.c pvao_apply: the clothing screen's character, the depth's
     // normals smoothed - pv_dnorm.frag / pv_nblur.frag)
-    bool gn = !strcmp(name, "gtao_gn.frag"), nt = !strcmp(name, "gtao_nt.frag");
+    bool rq = !strcmp(name, "gtao_rq.frag");
+    bool gn = rq || !strcmp(name, "gtao_gn.frag"), nt = !strcmp(name, "gtao_nt.frag");
     if (gn || nt || !strcmp(name, "gtao.frag")) {  // t0 = the scene depth; out .r = visibility (1 = open)
         *stage = STAGE_FRAGMENT;
-        static char *srcs[3];
-        int k = gn ? 1 : nt ? 2 : 0;
+        static char *srcs[4];
+        int k = rq ? 3 : gn ? 1 : nt ? 2 : 0;
         char *src = srcs[k];
         if (!src) {
             static const char body[] =
@@ -706,12 +707,36 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  }\n"
                 "  vis = clamp(vis / float(SLICES), 0.0, 1.0);\n"
                 "  vis = pow(vis, 1.6);\n"  // (XeGTAO's final power, softened: the game's lighting is soft already)
+                "#ifdef RAY_AO\n"
+                "  float blocked = 0.0;\n"
+                "  if (dist < 36.0 && dot(N,N) > .5) {\n"
+                "    uvec2 addr = floatBitsToUint(vec2(pc.cam.w,pc.prm.y));\n"
+                "    vec3 T = normalize(cross(N, abs(N.y)<.9 ? vec3(0,1,0) : vec3(1,0,0)));\n"
+                "    vec3 B = cross(N,T);\n"
+                "    float phase = ign(gl_FragCoord.xy)*2.0*PI;\n"
+                "    vec3 origin = P + N*(.024 + dist*.0008);\n"
+                "    for(int j=0;j<4;j++) {\n"
+                "      float a=phase+float(j)*2.39996323;\n"
+                "      float r=(float(j)+.5)*.25;\n"
+                "      vec3 dir=N*sqrt(1.0-r)+(T*cos(a)+B*sin(a))*sqrt(r);\n"
+                "      rayQueryEXT q;\n"
+                "      rayQueryInitializeEXT(q,accelerationStructureEXT(addr),gl_RayFlagsOpaqueEXT,255,origin,.018,dir,2.4);\n"
+                "      while(rayQueryProceedEXT(q)){}\n"
+                "      if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionTriangleEXT)\n"
+                "        blocked += .25*(1.0-smoothstep(.04,2.4,rayQueryGetIntersectionTEXT(q,true)));\n"
+                "    }\n"
+                "    blocked *= 1.0-smoothstep(23.0,36.0,dist);\n"
+                "  }\n"
+                "  vis = pc.prj.z == 4.0 ? 1.0-blocked : min(vis,1.0-.85*blocked);\n"
+                "#endif\n"
                 "  o = vec4(vis, 0.0, 0.0, 1.0);\n"
                 "}\n";
             const char *def = gn ? "#define GN\n" : nt ? "#define NT\n" : "";
-            size_t n = strlen(gtao_common) + strlen(def) + strlen(body) + 1;
+            const char *prefix = rq ? "#version 460\n#extension GL_EXT_ray_query : require\n#define RAY_AO\n" : "";
+            const char *common = rq ? strchr(gtao_common, '\n') + 1 : gtao_common;
+            size_t n = strlen(prefix) + strlen(common) + strlen(def) + strlen(body) + 1;
             src = malloc(n);
-            snprintf(src, n, "%s%s%s", gtao_common, def, body);
+            snprintf(src, n, "%s%s%s%s", prefix, common, def, body);
             srcs[k] = src;
         }
         return src;

@@ -17,6 +17,7 @@
 #include "gpu_trace.h"
 #include "../../session_log.h"
 #include "vk.h"
+#include "ray_scene.h"
 #include "record.h"
 #include "vk_dlaa.h"
 #include "../output_scale.h"
@@ -2525,6 +2526,7 @@ void backend_reset(void) {
     vkDeviceWaitIdle(g_vk.dev);
     extern void vk_textures_reset(void);
     extern void vk_exec_reset(void);
+    if (vk_ray_capture_frame) vk_ray_scene_reset();
     vk_textures_reset();
     vk_exec_reset();
     g_last_presented = NULL;
