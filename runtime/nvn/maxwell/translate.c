@@ -2790,7 +2790,9 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "  gl_Position = vec4(0, 0, 0, 1);\n");
         for (int i = 0; i < 32; i++)
             if (c->out_attr_mask & (1u << i)) sp(&s, "  v%d = vec4(0, 0, 0, 1);\n", i);
-        if (info->writes_point_size) sp(&s, "  gl_PointSize = 0.0f;\n");
+        // A vertex shader can also be used for a point-list feedback draw.
+        // Vulkan requires a defined point size even when rasterization is disabled.
+        sp(&s, info->writes_point_size ? "  gl_PointSize = 0.0f;\n" : "  gl_PointSize = 1.0f;\n");
         if (info->writes_layer) sp(&s, "  gl_Layer = 0;\n");
     }
     for (int i = 0; i < 256; i++)
