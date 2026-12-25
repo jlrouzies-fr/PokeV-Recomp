@@ -9470,10 +9470,11 @@ static void draw_(CmdRec *r, bool indexed) {
             NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[i]);
             const TexBackend *b = tex ? tex->backend : NULL;
             if (!b || !b->data_hash) continue;
-            LOG("[material] frame=%llu vs=%llx fs=%llx shader=%016llx tex=%d hash=%016llx hd=%d rt=%d topo=%d\n",
+            LOG("[material] frame=%llu vs=%llx fs=%llx shader=%016llx tex=%d hash=%016llx hd=%d rt=%d topo=%d stencil=%02x mask=%02x\n",
                 (unsigned long long)material_frame, (unsigned long long)st.program->stages[0].code_addr,
                 (unsigned long long)st.program->stages[1].code_addr, (unsigned long long)g_cur_fs_hash,
-                i, (unsigned long long)b->data_hash, (int)b->hd, (int)st.rt.ncolor, (int)topo);
+                i, (unsigned long long)b->data_hash, (int)b->hd, (int)st.rt.ncolor, (int)topo,
+                st.stencil_ref[0] & 255, st.stencil_mask[0] & 255);
         }
     }
     PlDrawCall pl_dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed};  // (planar reflections)
@@ -10470,7 +10471,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[17];  // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
+    static TexBackend img[18];  // 17: signed skin diffusion correction
+    // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -11381,6 +11383,16 @@ static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> over
     int l = env >= 0 ? env : g_settings.ssgi;
     return l < 0 ? 0 : l > 3 ? 3 : l;
 }
+static VkImageView sss_stencil;
+static int sss_strength(void) {
+    static int value = -1;
+    if (value < 0) {
+        const char *opt = ENV("LARECOMP_SSS");
+        int n = opt ? atoi(opt) : 0;
+        value = n < 0 ? 0 : n > 100 ? 100 : n;
+    }
+    return value;
+}
 static bool ssgi_on(void) { return ssgi_level() > 0; }
 static bool water_on(void);  // (water reflections: below)
 
@@ -11407,7 +11419,7 @@ static int gtao_depth_i = 1;  // (the last lighting variant matched: its depth t
 static bool gtao_is_lighting_(Prog *pr);
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return gtao_depth_i = 1, true;
-    if (!(gtao_on() || ssgi_on() || water_on()) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    if (!(gtao_on() || ssgi_on() || water_on() || sss_strength()) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
     SWL_AT(9186);
     bool r = gtao_is_lighting_(pr);
     SWU();
@@ -11444,7 +11456,7 @@ static bool gtao_is_lighting_(Prog *pr) {
 static void gtao_before_lighting(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
-    if (!(gtao_on() || ssgi_on() || water_on()) || gtao.frame == frame + 1 || frame < (uint64_t)gtao_env("LARECOMP_GTAO_FROM", 0)) return;  // (_FROM: on from that frame - A/B tests)
+    if (!(gtao_on() || ssgi_on() || water_on() || sss_strength()) || gtao.frame == frame + 1 || frame < (uint64_t)gtao_env("LARECOMP_GTAO_FROM", 0)) return;  // (_FROM: on from that frame - A/B tests)
     gtao.frame = frame + 1;
     NvnTexEntry *de = gtao_tex_entry(pr->fi, gtao_depth_i);
     const Range *cam = &st.ubuf[1][2];
@@ -11481,7 +11493,12 @@ static void gtao_before_lighting(Prog *pr) {
     pc[31] = (float)(gtao_level() + 1);  // (slices: 2 / 3 / 4, twice as many steps each)  // (1: the lit image replaced by the AO alone, to check it)
     if (pc[28] <= 0 || pc[29] <= 0) return;
     gtao.depth = dv;
-    if (ssgi_on()) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
+    sss_stencil = VK_NULL_HANDLE;
+    if (sss_strength() && (db->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) {
+        static const VkComponentMapping id = {0};
+        sss_stencil = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT);
+    }
+    if (ssgi_on() || sss_stencil) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
         ssgi.albedo = VK_NULL_HANDLE;
         for (int i = 2; i < pr->fi->ntex; i++) {
             NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
@@ -11550,13 +11567,39 @@ static void gtao_before_lighting(Prog *pr) {
 
 // The lighting pass has begun drawing into target: its contents are multiplied when it ends
 static void gtao_mark(NvnTexture *target) {
-    if (!(gtao.ao || (ssgi_on() && ssgi.albedo) || water_on()) || !target || gtao.frame == 0) return;
+    if (!(gtao.ao || ((ssgi_on() || sss_stencil) && ssgi.albedo) || water_on()) || !target || gtao.frame == 0) return;
     gtao.pending = true;
     gtao.target = target;
 }
 
 // (begin_pass, outside any pass) the lighting pass has ended: the lit image times the AO
 static void ssgi_apply(TexBackend *tb);
+// Diffuse after AO and indirect lighting, before transparency, temporal reconstruction and HUD.
+// Keep the original HDR target intact outside the mask by adding a signed correction.
+static void sss_apply(TexBackend *tb) {
+    if (tb->width != gtao.pc[26] || tb->height != gtao.pc[27]) return;
+    VkImageView lit = post_view(tb);
+    if (!lit) return;
+    float pc[32];
+    memcpy(pc, gtao.pc, sizeof(pc));
+    pc[20] = .01f * sss_strength();
+    pc[21] = gtao_env("LARECOMP_SSS_DEBUG", 0) > 0;
+    TexBackend *tmp = post_image_f(17, tb->width, tb->height, VK_FORMAT_R16G16B16A16_SFLOAT);
+    VkCommandBuffer cb = vk_cmd();
+    VkImageView in[] = {gtao.depth, sss_stencil, ssgi.albedo, lit};
+    int nearest = post_nearest_count;
+    post_nearest_count = 2;
+    post_pc_big = pc;
+    post_pass(cb, "sss.frag", in, 4, tmp, NULL, false);
+    VkImageView delta = post_view(tmp);
+    post_pass_ex(cb, "sss_add.frag", &delta, 1, tb, NULL, false, NULL, pc[21] ? 0 : 4);
+    post_pc_big = NULL;
+    post_nearest_count = nearest;
+    static int logged;
+    if (!logged) LOG("[sss] HDR diffusion %ux%u strength %.2f debug %.0f\n", tb->width, tb->height, pc[20], pc[21]);
+    logged = 1;
+}
+
 static void gtao_apply_pending(void) {
     if (!gtao.pending) return;
     gtao.pending = false;
@@ -11572,6 +11615,8 @@ static void gtao_apply_pending(void) {
         post_pc_big = NULL;
     }
     if (ssgi_on() && ssgi.albedo) ssgi_apply(tb);
+    if (sss_stencil && ssgi.albedo) sss_apply(tb);
+    sss_stencil = VK_NULL_HANDLE;
     ssgi.albedo = VK_NULL_HANDLE;  // (this frame's G-buffer's: its texture may be gone by the next)
 }
 
@@ -11811,7 +11856,7 @@ static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) 
 // (a reboot: the views of the game's textures kept between passes were destroyed with them)
 static void lighting_views_reset(void) {
     if (sw_ainflight) sw_async_sync();  // (as water_apply_pending: a run on the workers picks the cube)
-    water_probe = water_cube = ssgi.albedo = gtao.ao = gtao.depth = VK_NULL_HANDLE, water_cube_w = 0;
+    water_probe = water_cube = sss_stencil = ssgi.albedo = gtao.ao = gtao.depth = VK_NULL_HANDLE, water_cube_w = 0;
     gtao.pending = water.pending = false, gtao.frame = 0;
 }
 
@@ -13451,7 +13496,7 @@ static bool sw_walk_risky_(void) {
     __typeof__(fc[0]) *fe = &fc[(c1 >> 4 ^ c1 >> 13) & 511];
     bool known = fe->code == c1 && fe->frame == fr;
     if (known && fe->light > 0) return true;  // (the lighting draw, as this frame's walk found)
-    bool light_pre = (gtao_on() || ssgi_on() || water_on()) && (!known || fe->light < 0);
+    bool light_pre = (gtao_on() || ssgi_on() || water_on() || sss_strength()) && (!known || fe->light < 0);
     bool special = water_pre || light_pre;
     if (!any && !special) return false;
     ShaderKey vkey = {0}, fkey = {0};  // (the program, as draw_ finds it)

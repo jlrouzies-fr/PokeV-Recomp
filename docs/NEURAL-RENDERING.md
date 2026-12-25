@@ -63,3 +63,26 @@ screen-space effect, so fine leaves may still shimmer in motion and
 unmarked green objects can be affected.
 
     python tools/test_pastel.py --log path/to/test.log --wash 90
+
+### Screen-space skin diffusion
+
+Set `LARECOMP_SSS` from 0 (off, the default) to 100. Try 90 for the
+Scarlet trainer, NPCs and red Pokémon skin. This Vulkan pass is independent
+of the pastel palette, fur shells, SSGI and neural rendering.
+
+The pass uses the lighting buffer before transparency and tone mapping.
+It samples two rings around each eligible pixel, giving red light a wider
+spread than green or blue. Depth, stencil and albedo differences limit
+bleeding. The signed correction preserves the original alpha. The pass uses
+one additional RGBA16F image (about 16 MiB at 1080p or 63 MiB at 4K).
+
+With diffusion enabled, `LARECOMP_SSS_DEBUG=1` shows human skin in green
+(stencil 0x15) and selected creature skin in red (0x16 with a red pigment
+test). Later draws such as sky, transparent objects and HUD can remain visible.
+The red test can also include other red Pokémon surfaces. This approximation
+cannot model light passing through off-screen geometry or the thickness of
+backlit ears. Distant subjects receive little or no diffusion.
+
+    python tools/test_sss.py
+    python tools/test_sss.py --log path/to/test.log --strength 90
+    python tools/test_sss.py --log path/to/mask.log --strength 90 --debug

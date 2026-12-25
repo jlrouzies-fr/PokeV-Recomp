@@ -291,6 +291,71 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texture(t, uv); }\n";
     }
+    if (!strcmp(name, "sss.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 450\n"
+            "layout(binding=0) uniform sampler2D depthTex;\n"
+            "layout(binding=1) uniform usampler2D stencilTex;\n"
+            "layout(binding=2) uniform sampler2D baseTex;\n"
+            "layout(binding=3) uniform sampler2D lightTex;\n"
+            "layout(push_constant) uniform Params { mat4 invVP; vec4 camera; vec4 tune; vec4 dims; vec4 projection; } pc;\n"
+            "layout(location=0) out vec4 result;\n"
+            "// Use ratios in linear albedo so shading and exposure cannot move the mask.\n"
+            "float skin(vec3 a,uint tag){\n"
+            "    if(tag==0x15u) return 1.;\n"
+            "    vec2 gb=a.gb/max(a.r,.001);\n"
+            "    float scarlet=(1.-smoothstep(.085,.18,gb.x))*(1.-smoothstep(.025,.065,gb.y));\n"
+            "    return scarlet*smoothstep(.035,.12,a.r);\n"
+            "}\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy), hi=textureSize(lightTex,0)-1;\n"
+            "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+            "    // Scarlet skin and creature body draws. Clothing (04), eyes (06) and hair (1f) stay sharp.\n"
+            "    bool actor=tag==0x15u || tag==0x16u;\n"
+            "    vec3 a=texelFetch(baseTex,p,0).rgb;\n"
+            "    float mask=actor ? skin(a,tag) : 0.;\n"
+            "    result=vec4(0);\n"
+            "    if(pc.tune.y>0.){\n"
+            "        result=vec4(tag==0x16u?mask:0.,tag==0x15u?mask:0.,0.,1.);\n"
+            "        return;\n"
+            "    }\n"
+            "    if(mask<.01) return;\n"
+            "    float z=texelFetch(depthTex,p,0).r;\n"
+            "    vec2 ndc=gl_FragCoord.xy/pc.dims.zw*2.-1.;\n"
+            "    vec4 world=pc.invVP*vec4(ndc.x,pc.tune.z*ndc.y,z,1.);\n"
+            "    if(abs(world.w)<1e-6) return;\n"
+            "    float d=length(world.xyz/world.w-pc.camera.xyz);\n"
+            "    float radius=.023*pc.dims.w/max(2.*d*pc.projection.y,.01);\n"
+            "    if(radius<.65) return;\n"
+            "    vec3 center=texelFetch(lightTex,p,0).rgb;\n"
+            "    vec3 sum=vec3(0), mass=vec3(1);\n"
+            "    // Two staggered rings. Diffuse incident light, retaining local pigment.\n"
+            "    for(int i=0;i<16;i++){\n"
+            "        float theta=float(i)*.78539816+(i<8?0.:.39269908);\n"
+            "        float r=i<8?.36:1.;\n"
+            "        ivec2 t=clamp(p+ivec2(round(vec2(cos(theta),sin(theta))*min(radius,18.)*r)),ivec2(0),hi);\n"
+            "        if(texelFetch(stencilTex,t,0).r!=tag) continue;\n"
+            "        vec3 b=texelFetch(baseTex,t,0).rgb;\n"
+            "        float tz=texelFetch(depthTex,t,0).r;\n"
+            "        float dz=abs(tz-z)*d/max(z,1e-6);\n"
+            "        float accept=skin(b,tag)*(1.-smoothstep(.008,.032,dz))*(1.-smoothstep(.04,.21,length(a-b)));\n"
+            "        vec3 w=accept*(i<8?vec3(.86,.43,.22):vec3(.31,.038,.006));\n"
+            "        vec3 tap=texelFetch(lightTex,t,0).rgb*(a+.06)/(b+.06);\n"
+            "        sum+=w*clamp(tap-center,-center*.70,center*1.6+.045);\n"
+            "        mass+=w;\n"
+            "    }\n"
+            "    result.rgb=sum/mass*(mask*pc.tune.x*smoothstep(.65,1.6,radius));\n"
+            "}\n";
+    }
+    if (!strcmp(name, "sss_add.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 450\n"
+            "layout(binding=0) uniform sampler2D delta;\n"
+            "layout(location=0) out vec4 result;\n"
+            "void main(){ result=texelFetch(delta,ivec2(gl_FragCoord.xy),0); }\n";
+    }
     if (!strcmp(name, "pastel.frag")) {
         *stage = STAGE_FRAGMENT;
         return
