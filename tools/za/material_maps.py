@@ -6,11 +6,19 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 
-def bake(height, normal, roughness, strength, variation, wrap=False, flip_y=False):
+def bake(height, normal, roughness, strength, variation, wrap=False, flip_y=False, mask=None):
     """Inputs are float32 in [0,1]. White is raised. Normal stores XY in RG."""
     padded = np.pad(height, 1, mode='wrap' if wrap else 'edge')
     dx = (padded[1:-1, 2:] - padded[1:-1, :-2]) * (strength / 2)
     dy = (padded[2:, 1:-1] - padded[:-2, 1:-1]) * (strength / 2)
+    if mask is not None:
+        if mask.shape != height.shape or not np.all((mask >= 0) & (mask <= 1)):
+            raise ValueError('mask must match height and contain finite values in [0,1]')
+        # Mask each derivative stencil, not the height field. A step at a
+        # material boundary must neither emboss the edge nor pull in its neighbor.
+        m = np.pad(mask, 1, mode='wrap' if wrap else 'edge')
+        dx *= np.minimum(mask, np.minimum(m[1:-1, 2:], m[1:-1, :-2]))
+        dy *= np.minimum(mask, np.minimum(m[2:, 1:-1], m[:-2, 1:-1]))
     if flip_y:
         dy = -dy
     # Add slopes in tangent space. Reconstruct the positive hemisphere.
@@ -20,15 +28,23 @@ def bake(height, normal, roughness, strength, variation, wrap=False, flip_y=Fals
     length = np.maximum(1e-6, np.sqrt(x*x + y*y + z*z))
     zero = np.zeros_like(height)
     n = np.stack((.5 + .5*x/length, .5 + .5*y/length, zero), axis=-1)
-    r = np.clip(roughness + variation * (height.mean() - height), 0, 1)
+    if mask is None:
+        shift = height.mean() - height
+    else:
+        # Preserve even quantized normals outside the painted area.
+        n[..., :2] = np.where((mask == 0)[..., None], normal[..., :2], n[..., :2])
+        total = mask.sum(dtype=np.float64)
+        mean = float((height * mask).sum(dtype=np.float64) / total) if total else 0
+        shift = (mean - height) * mask
+    r = np.clip(roughness + variation * shift, 0, 1)
     return n, np.stack((r, zero, zero), axis=-1)
 
 
-def field(path, size, mode):
+def field(path, size, mode, resample=Image.Resampling.BICUBIC):
     with Image.open(path) as src:
         if src.width * size[1] != src.height * size[0]:
             raise ValueError(f'{path} has a different aspect ratio from the height field')
-        return np.asarray(src.convert(mode).resize(size, Image.Resampling.BICUBIC),
+        return np.asarray(src.convert(mode).resize(size, resample),
                           dtype=np.float32) / 255
 
 
@@ -49,6 +65,7 @@ def main():
     parser.add_argument('out', type=Path, help='new scratch directory')
     parser.add_argument('--normal', type=Path, help='existing RG tangent normal')
     parser.add_argument('--roughness', type=Path, help='existing red-channel roughness')
+    parser.add_argument('--mask', type=Path, help='grayscale coverage, black preserves the original surface')
     parser.add_argument('--strength', type=float, default=1.0, help='relief height in texels')
     parser.add_argument('--variation', type=float, default=0.0, help='roughness change from white to black')
     parser.add_argument('--wrap', action='store_true', help='take gradients across tile edges')
@@ -64,7 +81,8 @@ def main():
               np.full((*height.shape, 2), .5, dtype=np.float32))
     rough = (field(args.roughness, size, 'RGB')[..., 0] if args.roughness else
              np.full_like(height, .65))
-    maps = bake(height, normal, rough, args.strength, args.variation, args.wrap, args.flip_y)
+    mask = field(args.mask, size, 'L', Image.Resampling.BILINEAR) if args.mask else None
+    maps = bake(height, normal, rough, args.strength, args.variation, args.wrap, args.flip_y, mask)
     args.out.mkdir(parents=True, exist_ok=False)
     for name, data in zip(('normal.png', 'roughness.png'), maps):
         Image.fromarray(np.rint(data * 255).astype(np.uint8)).save(args.out / name)

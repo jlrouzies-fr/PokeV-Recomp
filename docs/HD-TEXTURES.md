@@ -109,6 +109,14 @@ illumination before adding fine relief, so garment markings and stone
 boundaries keep their existing shapes. The radius is in input pixels.
 Use a seamless input for repeated materials and inspect the tile edges.
 
+Use `--mask coverage.png` to limit the added detail to selected parts of
+an atlas. Supply a grayscale image with the same aspect ratio. White allows
+full strength, gray scales it and black preserves the resampled base maps.
+Leave an unpainted margin around seams, eyes and other protected areas.
+The tool limits each slope to the least coverage among its three samples.
+Broad shading removal runs before masking, so keep the blur radius smaller
+than the margin. Inspect lower mip levels for bleeding between islands.
+
 ## Matching a material to draws
 
 Set `LARECOMP_MATERIAL_FRAME=940` to trace the fragment texture bindings
