@@ -10,6 +10,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #endif
 #include <SDL3/SDL.h>
+#include "window_mode.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -5066,7 +5067,7 @@ extern "C" void launcher_run(char *root, size_t root_cap) {
     if (root && root_cap) snprintf(root, root_cap, "%s", g_root.c_str());
     settings_save();
     xbox_layout_before_play();
-    if (g_settings.fullscreen && !getenv("LARECOMP_WINDOW") && !getenv("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(win, true);
+    if (g_settings.fullscreen && !getenv("LARECOMP_WINDOW") && !getenv("LARECOMP_HIDDEN")) game_window_fullscreen(win, true);
 #ifdef __APPLE__
     ImGui_ImplMetal_Shutdown();
 #else

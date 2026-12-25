@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 #endif
 #include <SDL3/SDL.h>
+#include "window_mode.h"
 #include <math.h>
 #include <pthread.h>
 #include <atomic>
@@ -314,7 +315,7 @@ void menu_apply_window_requests(void *win) {
     bool asked = g_want_fullscreen_apply.exchange(false);
     if (g_start_screen ? asked : (first_game || asked)) {
         if (!g_start_screen) first_game = false;
-        SDL_SetWindowFullscreen(w, g_settings.fullscreen);
+        game_window_fullscreen(w, g_settings.fullscreen);
     }
     if (uint32_t r = __atomic_exchange_n(&g_window_resize_request, 0u, __ATOMIC_RELAXED))
         SDL_SetWindowSize(w, (int)(r >> 16), (int)(r & 0xffff));

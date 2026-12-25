@@ -1,5 +1,6 @@
 // Vulkan device, window, swapchain and presentation (counterpart of the window/present half of metal.m).
 #include <SDL3/SDL.h>
+#include "../../ui/window_mode.h"
 #include <SDL3/SDL_vulkan.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -2497,7 +2498,7 @@ void ui_window_init(void) {
     // up); the Fullscreen setting applies when PLAY hands the window to the game (launcher.mm), or here when the game
     // starts without the start screen. Test windows stay windows.
     extern int g_start_screen;
-    if (!g_start_screen && g_settings.fullscreen && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
+    if (!g_start_screen && g_settings.fullscreen && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) game_window_fullscreen(window, true);
     create_instance();
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     pick_device();
