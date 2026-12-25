@@ -34,6 +34,7 @@ bool ray_solid_material(uint64_t albedo) {
 }
 
 int ray_capture_slots(uint64_t hash, uint32_t outputs) {
+    if (outputs == 3 && (hash == 0x36be4e67b917a52eull || hash == 0x950f4f0e19af878eull)) return 2;
     if (outputs == 15) {
         if (ray_mixed_pass(hash)) return 4;
         switch (hash) {
@@ -62,15 +63,27 @@ static const char vertex_tail[] =
     "  }\n"
     "}\n";
 
+// Both terrain passes export their world coordinates directly. Avoid
+// reconstructing distant slopes through the inverse view projection.
+static const char terrain_tail[] =
+    "layout(std140,set=0,binding=18) uniform RayRow { vec4 rayRow; };\n"
+    "layout(location=6) out vec4 rayWorld;\n"
+    "layout(location=7) flat out uint rayEnabled;\n"
+    "void main(){\n"
+    "  shellOriginal();\n"
+    "  rayEnabled=uint(rayRow.z>0.0); rayWorld=vec4(v1.xyz,1.0);\n"
+    "}\n";
+
 char *ray_capture_vertex(const char *source, int slots) {
-    if (!source || (slots != 4 && slots != 6) || !strstr(source, "uvec4 cb5[16]") ||
+    if (!source || (slots != 2 && slots != 4 && slots != 6) ||
+        !strstr(source, slots == 2 ? "uvec4 cb5[32]" : "uvec4 cb5[16]") ||
         strstr(source, "binding = 18") || strstr(source, "gl_ClipDistance") || strstr(source, "gl_Layer")) return NULL;
     for (int i = 0; i < slots; ++i) {
         char decl[64];
         snprintf(decl, sizeof decl, "layout(location = %d) out vec4 v%d;", i, i);
         if (!strstr(source, decl)) return NULL;
     }
-    return shell_wrap(source, vertex_tail);
+    return shell_wrap(source, slots == 2 ? terrain_tail : vertex_tail);
 }
 
 int stone_slot(uint64_t hash) {
@@ -137,8 +150,10 @@ static const char geometry[] =
     "layout(location=7) flat in uint enabledIn[];\n"
     "layout(location=0) in vec4 a0[]; layout(location=0) out vec4 b0;\n"
     "layout(location=1) in vec4 a1[]; layout(location=1) out vec4 b1;\n"
+    "#if SLOTS >= 4\n"
     "layout(location=2) in vec4 a2[]; layout(location=2) out vec4 b2;\n"
     "layout(location=3) in vec4 a3[]; layout(location=3) out vec4 b3;\n"
+    "#endif\n"
     "#if SLOTS == 6\n"
     "layout(location=4) in vec4 a4[]; layout(location=4) out vec4 b4;\n"
     "layout(location=5) in vec4 a5[]; layout(location=5) out vec4 b5;\n"
@@ -163,7 +178,10 @@ static const char geometry[] =
     "  recordTriangle();\n"
     "  for(int i=0;i<3;i++){\n"
     "    gl_Position=gl_in[i].gl_Position;\n"
-    "    b0=a0[i]; b1=a1[i]; b2=a2[i]; b3=a3[i];\n"
+    "    b0=a0[i]; b1=a1[i];\n"
+    "#if SLOTS >= 4\n"
+    "    b2=a2[i]; b3=a3[i];\n"
+    "#endif\n"
     "#if SLOTS == 6\n"
     "    b4=a4[i]; b5=a5[i];\n"
     "#endif\n"
@@ -177,7 +195,7 @@ static const char geometry[] =
 
 char *ray_capture_geometry(int slots, int stone) {
     if (stone && (slots != 4 || (stone != 3 && stone != 5))) return NULL;
-    if (slots != 4 && slots != 6) return NULL;
+    if (slots != 2 && slots != 4 && slots != 6) return NULL;
     size_t size = sizeof geometry + (stone ? sizeof relief : 0);
     char *result = malloc(size);
     if (result) snprintf(result, size, geometry, slots, stone, stone ? 38 : 3, stone ? relief : "");

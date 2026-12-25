@@ -43,6 +43,18 @@ int main(void) {
         "layout(location = 2) out vec4 v2;\n"
         "layout(location = 3) out vec4 v3;\n"
         "void main(){v0=v1=v2=v3=vec4(0); gl_Position=vec4(0,0,0,1);}\n";
+    const char *ground =
+        "#version 460\n"
+        "layout(set=0,binding=5) uniform Camera { uvec4 cb5[32]; };\n"
+        "layout(location = 0) out vec4 v0;\n"
+        "layout(location = 1) out vec4 v1;\n"
+        "void main(){v0=v1=vec4(0); gl_Position=vec4(0,0,0,1);}\n";
+    assert(ray_capture_slots(0x36be4e67b917a52eull,3)==2);
+    assert(ray_capture_slots(0x950f4f0e19af878eull,3)==2);
+    assert(ray_capture_slots(0x950f4f0e19af878eull,15)==0);
+    assert(!ray_capture_vertex(vert,2));
+    assert(!ray_capture_vertex(ground,4));
+    assert(!ray_capture_geometry(2,3));
     assert(ray_capture_slots(0,15)==0);
     assert(ray_capture_slots(0x5621b8bfd60c963eull,15)==4);
     assert(ray_capture_slots(0x5621b8bfd60c963eull,63)==0);
@@ -66,9 +78,10 @@ int main(void) {
     assert(!ray_capture_geometry(6,3));
     assert(!ray_capture_geometry(4,4));
     char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
-                       ray_capture_geometry(4,3), ray_capture_geometry(4,5)};
-    const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom"};
-    for (int i=0;i<5;i++) {
+                       ray_capture_geometry(4,3), ray_capture_geometry(4,5),
+                       ray_capture_vertex(ground,2), ray_capture_geometry(2,0)};
+    const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom"};
+    for (size_t i=0;i<sizeof paths/sizeof paths[0];i++) {
         FILE *f=fopen(paths[i],"wb");
         assert(sources[i] && f && fputs(sources[i],f)>=0);
         fclose(f);

@@ -36,9 +36,9 @@ appends triangles to a bounded storage buffer. The buffer holds at most
 
 The log reports the number retained, the total attempted and world
 bounds after GPU completion. No mesh is written to disk. Coverage is
-partial and can include repeated draws. The capture reconstructs world
-positions from clip coordinates, so check precision before using it
-for close contact shadows.
+partial and can include repeated draws. The terrain passes supply world
+positions directly. Other passes reconstruct positions from clip
+coordinates, so check precision before using them for contact shadows.
 
 Run `python tools/test_ray_capture.py` to exercise the selection rules
 and compile and validate the generated stages with synthetic inputs.
@@ -70,8 +70,9 @@ The minimum interval is 24 frames. A stationary camera refreshes after
 240 frames to pick up streamed objects. The pass falls back to GTAO when
 the camera is more than 24 units from the last successful capture.
 
-Selected buildings, doors, curbs, paving, pots, tree trunks and roots
-cast ray occlusion. Leaf cards are excluded from mixed foliage passes. Characters can
+Selected buildings, doors, curbs, paving, pots, tree trunks, roots and
+nearby terrain cast ray occlusion. Experimental grass shells take over
+the terrain geometry stage and disable terrain capture while enabled. Leaf cards are excluded from mixed foliage passes. Characters can
 receive it. Each snapshot contains a subset of the world, so lighting
 can change abruptly on a refresh. For a fixed snapshot, omit
 `LARECOMP_RAY_REFRESH` and set `LARECOMP_RAY_CAPTURE_FRAME` instead.
@@ -83,7 +84,9 @@ raster and ray shader variants without running the game.
 To check a camera-turn test, run `python tools/test_ray_ao.py --log
 path/to/stderr.log` on the log from a complete strict validation run
 with automatic refresh. The check requires multiple published scenes,
-active AO and no truncated captures.
+active AO and no truncated captures. Add `--ground` to check for terrain
+and both relief materials in a run near the starting house with stone
+relief enabled.
 
 ## Experimental stone relief
 

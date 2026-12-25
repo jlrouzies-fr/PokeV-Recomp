@@ -2667,7 +2667,9 @@ static bool translate_program_now(Prog *p) {
     const char *fur = ENV("LARECOMP_FUR_SHELLS");
     bool terrain = grass && atoi(grass) && p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;");
     bool body = fur && atoi(fur) && p->vi->out_mask == 13 && p->fi->ntex >= 5;
-    bool capture = vk_ray_capture_frame && (p->vi->out_mask == 15 || p->vi->out_mask == 63);
+    // The grass geometry stage already owns this pass when enabled.
+    bool ground = !terrain && p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;");
+    bool capture = vk_ray_capture_frame && (ground || p->vi->out_mask == 15 || p->vi->out_mask == 63);
     if ((terrain || body || capture) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230) {
         uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
         if (terrain || body) p->shell_hash = hash;

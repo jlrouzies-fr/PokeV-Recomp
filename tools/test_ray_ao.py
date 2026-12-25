@@ -34,7 +34,10 @@ print("Raster and ray AO shaders validated")
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--log", type=Path, help="check a Vulkan validation run with an outdoor camera turn")
+parser.add_argument("--ground", action="store_true", help="require terrain capture and both stone materials")
 args = parser.parse_args()
+if args.ground and not args.log:
+    parser.error("--ground requires --log")
 if args.log:
     log = args.log.read_text(encoding="utf-8", errors="replace")
     if "[vk] validation enabled (stop on error)" not in log or "[vk] validation run: ending" not in log:
@@ -48,3 +51,10 @@ if args.log:
     if len(counts) < len(frames) or any(int(a) <= 0 or a != b for a, b in counts):
         raise SystemExit("Missing or truncated triangle capture")
     print(f"Verified {len(frames)} published ray scenes")
+    if args.ground:
+        if "[ray] capture shader ready (2 varyings)" not in log:
+            raise SystemExit("Terrain capture shader missing")
+        for material in ("accd52c92c1bfb3c", "e8527beec660be1e"):
+            if f"[stone] relief draw {material}," not in log:
+                raise SystemExit(f"Missing stone draw {material}")
+        print("Verified terrain shader and both stone draws")
