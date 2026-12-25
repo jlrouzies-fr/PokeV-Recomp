@@ -288,3 +288,81 @@ char *ray_capture_geometry(int slots, int stone) {
     if (result) snprintf(result, size, geometry, slots, stone, stone ? (slots == 6 ? 31 : 38) : 3, canopy ? leaves : "", stone ? relief : "");
     return result;
 }
+
+// Append the inverse camera transform *after* animation, skinning, wind and
+// instancing. Terrain already exports world space at location 1.
+char *world_vertex(const char *source, bool terrain) {
+    if (!source || strstr(source, "binding = 18") || strstr(source, "gl_ClipDistance") ||
+        strstr(source, "gl_Layer") || !strstr(source, terrain ? "out vec4 v1;" : "cb5[0]")) return NULL;
+    static const char prefix[] =
+        "layout(std140,set=0,binding=18) uniform RayRow {vec4 row;};\n"
+        "layout(location=8) out vec4 world;\n"
+        "layout(location=9) flat out uint enabled;\n"
+        "void main(){shellOriginal();enabled=uint(row.z);world=vec4(0);\n";
+    static const char inverse_camera[] =
+        " if(enabled!=0u){\n"
+        "  mat4 vp=mat4(uintBitsToFloat(cb5[0]),uintBitsToFloat(cb5[1]),uintBitsToFloat(cb5[2]),uintBitsToFloat(cb5[3]));\n"
+        "  world=inverse(vp)*gl_Position;\n"
+        " }\n";
+    char tail[sizeof prefix + sizeof inverse_camera + 64];
+    snprintf(tail,sizeof tail,"%s%s}\n",prefix,terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera);
+    return shell_wrap(source,tail);
+}
+
+// Preserve sparse varying locations. The raster triangle is always emitted,
+// even for a rejected or inactive ray primitive.
+char *world_geometry(uint32_t outputs, int kind, int cutout) {
+    if (outputs > 255 || kind < 0 || kind > 3 || cutout < 0 || cutout > 6 ||
+        (cutout && !(outputs & 1))) return NULL;
+    char *s = calloc(1, 8192);
+    if (!s) return NULL;
+    int pos = snprintf(s, 8192,
+        "#version 460\n"
+        "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;\n"
+        "layout(location=8) in vec4 world[]; layout(location=9) flat in uint enabled[];\n"
+        "layout(set=0,binding=23,std430) buffer Mesh {uint count,cap,stats[14];uvec4 v[];} mesh;\n"
+        "const int category=%d;\n", kind);
+    for (int i=0;i<8;i++) if (outputs & (1u<<i))
+        pos+=snprintf(s+pos,8192-pos,"layout(location=%d) in vec4 a%d[]; layout(location=%d) out vec4 v%d;\n",i,i,i,i);
+    if (cutout)
+        pos+=snprintf(s+pos,8192-pos,
+            "layout(set=1,binding=%d) uniform sampler2D leaf;\n%s",
+            32 + (cutout-1)%3, cutout>3 ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
+    pos+=snprintf(s+pos,8192-pos,
+        "void capture(){\n"
+        " if(enabled[0]==0u||mesh.stats[13]!=0u)return;\n"
+        " vec3 p[3];for(int i=0;i<3;i++){\n"
+        "  p[i]=world[i].xyz/world[i].w;\n"
+        "  if(!all(lessThan(abs(p[i]),vec3(100000.))))return;\n"
+        " }\n"
+        " vec3 n=cross(p[1]-p[0],p[2]-p[0]); if(dot(n,n)<1e-18)return;\n"
+        " uint rgb=packUnorm4x8(vec4(.27,.26,.23,1)); uvec2 opacity=uvec2(~0u);\n"
+        );
+    // The two orientations of each small triangle share a square grid.
+    // Reflect the upper triangles into the otherwise unused half of the mask.
+    if (cutout)
+        pos+=snprintf(s+pos,8192-pos,
+            " vec4 tr=%s; vec2 uv[3];\n"
+            " for(int i=0;i<3;i++){uv[i]=(a0[i].xy-tr.zw)*tr.xy; if(category!=3)uv[i].y=1.-uv[i].y;}\n"
+            " opacity=uvec2(0); vec3 alb=vec3(0); float samples=0.;\n"
+            " for(int j=0;j<64;j++){\n"
+            "  ivec2 ij=ivec2(j&7,j>>3); bool flip=ij.x+ij.y>=8;\n"
+            "  vec2 b=(vec2(ij)+1./3.)/8.; if(flip)b=1.-b;\n"
+            "  vec4 c=textureLod(leaf,uv[0]+b.x*(uv[1]-uv[0])+b.y*(uv[2]-uv[0]),0.);\n"
+            "  if(c.a>.45){opacity[j>>5]|=1u<<(j&31);alb+=c.rgb;samples++;}\n"
+            " }\n"
+            " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,category==1?.72:1.));\n",
+            cutout>3 ? "uintBitsToFloat(cb8[1])" : "vec4(1,1,0,0)");
+    pos+=snprintf(s+pos,8192-pos,
+        " uint idx=atomicAdd(mesh.count,1u); atomicAdd(mesh.stats[category],1u);\n"
+        " if(idx>=mesh.cap)return;\n"
+        " mesh.v[3*idx]=uvec4(floatBitsToUint(p[0]),rgb);\n"
+        " mesh.v[3*idx+1]=uvec4(floatBitsToUint(p[1]),opacity.x);\n"
+        " mesh.v[3*idx+2]=uvec4(floatBitsToUint(p[2]),opacity.y);\n"
+        "}\n"
+        "void main(){capture();if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n");
+    for (int i=0;i<8;i++) if (outputs & (1u<<i))
+        pos+=snprintf(s+pos,8192-pos,"v%d=a%d[i];\n",i,i);
+    strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
+    return s;
+}

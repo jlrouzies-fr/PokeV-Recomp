@@ -11,3 +11,6 @@ char *ray_capture_vertex(const char *source, int slots);
 int stone_slot(uint64_t hash);
 float stone_height(int slot, uint64_t albedo);
 char *ray_capture_geometry(int slots, int stone);
+
+char *world_vertex(const char *source, bool terrain);
+char *world_geometry(uint32_t outputs, int kind, int cutout);

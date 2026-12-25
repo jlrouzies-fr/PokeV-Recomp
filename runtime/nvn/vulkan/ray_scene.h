@@ -8,3 +8,7 @@ extern bool vk_ray_sun, vk_ray_ao;
 uint64_t vk_ray_scene_address(const float *camera);
 bool vk_ray_capture_due(uint64_t frame);
 void vk_ray_scene_reset(void);
+
+extern bool vk_ray_world;
+extern uint64_t vk_world_from;
+uint64_t vk_ray_vertices(void);

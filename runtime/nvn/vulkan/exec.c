@@ -2327,6 +2327,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
+    int world_kind, world_cutout;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
     bool starter_eyes;
@@ -2486,8 +2487,8 @@ static void compile_program(void *arg) {
         } else LOG("[%s] shells enabled on %016llx\n", coat ? "fur" : "grass", (unsigned long long)p->shell_hash);
     }
     if (p->capture_slots) {
-        char *vs = ray_capture_vertex(p->vi->msl, p->capture_slots);
-        char *gs = ray_capture_geometry(p->capture_slots, p->canopy ? -1 : p->stone);
+        char *vs = p->capture_slots == 9 ? world_vertex(p->vi->msl, p->world_kind == 0) : ray_capture_vertex(p->vi->msl, p->capture_slots);
+        char *gs = p->capture_slots == 9 ? world_geometry(p->vi->out_mask,p->world_kind,p->world_cutout) : ray_capture_geometry(p->capture_slots, p->canopy ? -1 : p->stone);
         if (vs && gs) {
             sv = vk_glsl_to_spirv(vs, STAGE_VERTEX, "capture vs", &nv);
             if (sv) p->gs = vk_compile_glsl(gs, STAGE_GEOMETRY, "capture gs");
@@ -2496,7 +2497,7 @@ static void compile_program(void *arg) {
         free(gs);
         if (p->gs) {
             sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
-            LOG("[ray] capture shader ready (%d varyings)\n", p->capture_slots);
+            if (!vk_ray_world) LOG("[ray] capture shader ready (%d varyings)\n", p->capture_slots);
         } else {
             free(sv);
             sv = NULL;
@@ -2530,7 +2531,7 @@ static void compile_program(void *arg) {
     VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT;
     if (p->capture_slots) stages |= VK_SHADER_STAGE_GEOMETRY_BIT;
     VkShaderStageFlags materials = VK_SHADER_STAGE_FRAGMENT_BIT;
-    if (p->stone || p->canopy) materials |= VK_SHADER_STAGE_GEOMETRY_BIT;
+    if (p->stone || p->canopy || p->world_cutout) materials |= VK_SHADER_STAGE_GEOMETRY_BIT;
     p->layout = make_layout(p, 2, stages, materials);
     atomic_fetch_add(&stat_compiles, 1);
     if (!p->vs || !p->fs) LOG("[shader] vs/fs %llx %llx: shader module creation failed\n", (unsigned long long)p->code[0], (unsigned long long)p->code[1]);
@@ -2676,7 +2677,7 @@ static bool translate_program_now(Prog *p) {
     bool body = fur && atoi(fur) && p->vi->out_mask == 13 && p->fi->ntex >= 5;
     // The grass geometry stage already owns this pass when enabled.
     bool ground = !terrain && p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;");
-    bool capture = vk_ray_capture_frame && (ground || (vk_ray_sun && (p->vi->out_mask == 61 || p->vi->out_mask == 31)) || p->vi->out_mask == 15 || p->vi->out_mask == 63);
+    bool capture = !vk_ray_world && vk_ray_capture_frame && (ground || (vk_ray_sun && (p->vi->out_mask == 61 || p->vi->out_mask == 31)) || p->vi->out_mask == 15 || p->vi->out_mask == 63);
     bool eyes = fur && atoi(fur) && p->fi->ntex == 3;
     if ((terrain || body || eyes || capture) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230) {
         uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
@@ -2699,6 +2700,28 @@ static bool translate_program_now(Prog *p) {
                 strstr(p->fi->msl, slot == 3 ? "binding = 35) uniform sampler2D t3;" :
                                                "binding = 37) uniform sampler2D t5;"))
                 p->stone = slot;
+        }
+    }
+    if (vk_ray_world && !p->vi->writes_layer && p->vi->out_mask < 256 && strstr(p->vi->msl, "cb5[0]") && p->code[1]) {
+        uint64_t hash = p->cmax[1] < 0x230 ? 0 :
+            hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
+        bool cascade = (p->vi->out_mask == 2 || p->vi->out_mask == 3) &&
+                       !strstr(p->fi->msl, "out vec4 c0;") && strstr(p->vi->msl,"v1[1]");
+        if (cascade || strstr(p->fi->msl, "out vec4 c4;")) {
+            bool foliage = ray_mixed_pass(hash) || hash == 0x7445a74eeafa92f0ull || hash == 0x3f511ba3c85ab509ull ||
+                           hash == 0x54f7888110cd7b04ull || hash == 0xc79ca6d14538aa7eull ||
+                           hash == 0x43c5602763354e94ull || hash == 0xff8ebc7694b68f1aull;
+            p->world_kind = cascade ? 3 : ray_capture_slots(hash,p->vi->out_mask)==2 ? 0 : foliage ? 1 : 2;
+            // A cutout stores slot + 1 and adds three for material UV transforms.
+            int slot = ray_mixed_pass(hash) ? 2 : hash == 0x7445a74eeafa92f0ull ? 1 : 0;
+            bool transform = slot || hash==0xff8ebc7694b68f1aull || hash==0x43c5602763354e94ull;
+            const char *binding = slot==2 ? "binding = 34) uniform sampler2D t2;" :
+                                  slot==1 ? "binding = 33) uniform sampler2D t1;" : "binding = 32) uniform sampler2D t0;";
+            if ((foliage || cascade) && hash!=0xc79ca6d14538aa7eull && (p->vi->out_mask & 1) &&
+                strstr(p->fi->msl,binding) && (!transform || strstr(p->fi->msl,"cb8[1]")))
+                p->world_cutout = slot+1+(transform?3:0);
+            p->capture_slots = 9;
+            p->shell_hash = 0;
         }
     }
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
@@ -8144,6 +8167,8 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 }
 
 static void draw_(CmdRec *r, bool indexed);
+static float world_pc[32];
+
 static VkImageView sun_mask;
 static TexBackend *sun_dump;
 static void gtao_before_lighting(Prog *pr);
@@ -9175,7 +9200,11 @@ static void draw_(CmdRec *r, bool indexed) {
     PROF_T0();
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
     if (pr->capture_slots && st.rt.ncolor >= 4 && vk_ray_capture_due(vk_frame_counter() + 1)) {
-        if (pr->capture_slots == 5) capture_row[2] = 2;
+        if (pr->capture_slots == 9 && pr->world_kind == 3) {
+            if (st.rt.depth && st.rt.depth->width == st.rt.depth->height && st.rt.depth->depth == 2 &&
+                (g_cur_fs_hash==0xf4080970ee5c99efull || g_cur_fs_hash==0xfa4971a4155efef0ull))
+                capture_row[2] = vk_frame_counter()+1 >= vk_world_from ? 3 : 1;
+        } else if (pr->capture_slots == 5) capture_row[2] = 2;
         else if (!pr->capture_mixed) capture_row[2] = 1;
         else if (pr->fi->ntex > 2) {
             NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[2]);
@@ -9215,7 +9244,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
 #undef FTEX
-    if (lighting && sun_mask && pr->fi->ntex == 14) {
+    if (lighting && sun_mask && pr->fi->ntex >= 8) {
         fii[7].imageView = sun_mask;
         fii[7].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     }
@@ -9489,6 +9518,12 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     if (material_frame && !raster_discard && nruns && st.program &&
         vk_frame_counter() + 1 == (uint64_t)material_frame) {
+        if (vk_ray_world && st.rt.ncolor >= 4)
+            LOG("[world-draw] %llx %llx %016llx slots=%d kind=%d out=%x rt=%d topo=%d stencil=%02x n=%u x%u depth=%ux%ux%u layer=%u cap=%g\n",
+                (unsigned long long)pr->code[0], (unsigned long long)pr->code[1], (unsigned long long)g_cur_fs_hash,
+                pr->capture_slots, pr->world_kind, pr->vi->out_mask, st.rt.ncolor, topo, st.stencil_ref[0]&255, icount, run_n[0],
+                st.rt.depth ? st.rt.depth->width : 0, st.rt.depth ? st.rt.depth->height : 0,
+                st.rt.depth ? st.rt.depth->depth : 0, st.rt.dview.min_layer, capture_row[2]);
         for (int i = 0; i < pr->fi->ntex && i < 64; ++i) {
             NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[i]);
             const TexBackend *b = tex ? tex->backend : NULL;
@@ -10451,9 +10486,9 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
                                                     .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, .colorBlendOp = VK_BLEND_OP_ADD,
                                                     .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
                                                     .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 0xF};
-    else if (kind == 4)  // (colour = dst + src; alpha kept: the indirect light onto the lit image)
+    else if (kind == 4 || kind == 7)  // Add indirect light, with path visibility in source alpha for kind 7
         cba = (VkPipelineColorBlendAttachmentState){.blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
-                                                    .dstColorBlendFactor = VK_BLEND_FACTOR_ONE, .colorBlendOp = VK_BLEND_OP_ADD,
+                                                    .dstColorBlendFactor = kind == 7 ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE, .colorBlendOp = VK_BLEND_OP_ADD,
                                                     .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
                                                     .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 0xF};
     else if (kind == 6)  // (colour = src + dst x src1, dual-source; alpha kept: the water's depth, caustics and reflections)
@@ -11416,7 +11451,7 @@ static int sss_strength(void) {
     }
     return value;
 }
-static bool ssgi_on(void) { return ssgi_level() > 0; }
+static bool ssgi_on(void) { return vk_ray_world || ssgi_level() > 0; }
 static bool water_on(void);  // (water reflections: below)
 
 // The lighting shader's texture i: its pool entry (as texture_info resolves it), or NULL
@@ -11479,8 +11514,11 @@ static bool gtao_is_lighting_(Prog *pr) {
 // Scarlet outdoor deferred light: t7 holds half-resolution sun visibility.
 // Preserve the game's own depth-aware upsampling, BRDF and ambient light.
 static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint64_t scene, uint64_t frame) {
-    if (!scene || !normal || g_cur_fs_hash != 0xaa68a5939321c84aull || pr->fi->ntex != 14 ||
-        frame < (uint64_t)gtao_env("LARECOMP_SUN_FROM", 0)) return;
+    if (!scene || !normal || pr->fi->ntex < 8) return;
+    if (vk_ray_world) {
+        if (frame < vk_world_from || gtao_depth_i != 2 || !strstr(pr->fi->msl, "textureGather(t7,")) return;
+    } else if (g_cur_fs_hash != 0xaa68a5939321c84aull || pr->fi->ntex != 14 ||
+               frame < (uint64_t)gtao_env("LARECOMP_SUN_FROM", 0)) return;
     NvnTexEntry *mask = gtao_tex_entry(pr->fi, 7);
     if (!mask || !mask->tex || mask->tex->format != 1 || pr->fi->tex[7].type != TEXTYPE_2D) return;
     TexBackend *m = mask->tex->backend;
@@ -11489,8 +11527,8 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     if (!light->addr || light->size < 32) return;
     const float *dir = (const float *)(uintptr_t)light->addr;
     float len2 = dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2];
-    if (!(len2 > .98f && len2 < 1.02f && dir[1] < -.025f && dir[4]+dir[5]+dir[6] > .01f)) return;
-    VkImageView native = vk_view(mask->tex, &mask->view, mask->has_view, false, TEXTYPE_2D);
+    if (!(len2 > .98f && len2 < 1.02f && (vk_ray_world || (dir[1] < -.025f && dir[4]+dir[5]+dir[6] > .01f)))) return;
+    VkImageView native = vk_ray_world ? depth : vk_view(mask->tex, &mask->view, mask->has_view, false, TEXTYPE_2D);
     if (!native) return;
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);
@@ -11502,13 +11540,22 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     pc[25] = m->height;
     pc[28] = fminf(.06f, fmaxf(.001f, gtao_env("LARECOMP_SUN_RADIUS", .016f)));
     pc[29] = fminf(1, fmaxf(0, gtao_env("LARECOMP_SUN_STRENGTH", 1)));
+    if (vk_ray_world) {
+        pc[29] = gtao_env("LARECOMP_WORLD_RAYS", 8.f);
+        uint64_t vertices = vk_ray_vertices();
+        memcpy(pc+30, &vertices, 8);
+        memcpy(world_pc, pc, sizeof pc);
+        memcpy(world_pc+24, dir+4, 3*sizeof(float));
+        world_pc[29] = gtao_env("LARECOMP_WORLD_PATHS", 6.f);
+        world_pc[27] = gtao_env("LARECOMP_WORLD_GI", .7f);
+    }
     VkImageView in[] = {depth,normal,native};
     TexBackend *dst = post_image(20,m->width,m->height);
     int nearest=post_nearest_count;
     post_nearest_count=3;
     const float *saved=post_pc_big;
     post_pc_big=pc;
-    post_pass(vk_cmd(),"sun.frag",in,3,dst,NULL,false);
+    post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 2 : 3,dst,NULL,false);
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
@@ -11598,12 +11645,15 @@ static void gtao_before_lighting(Prog *pr) {
                           ne ? ne->tex->height : 0, nv ? "used" : "not used (the depth's)");
     }
     sss_normals = nv;
-    uint64_t scene = nv && g_vk.ray_query ? vk_ray_scene_address(pc) : 0;
+    bool build_scene = nv && g_vk.ray_query && (!vk_ray_world || (gtao_depth_i == 2 &&
+                       frame >= vk_world_from && pr->fi->ntex >= 8 && strstr(pr->fi->msl, "textureGather(t7,")));
+    if (build_scene && vk_ray_world) vk_end_pass();
+    uint64_t scene = build_scene ? vk_ray_scene_address(pc) : 0;
     if (vk_ray_sun && scene) {
         vk_end_pass();
         sun_visibility(pr,dv,nv,scene,frame);
     }
-    if (!gtao_on()) { gtao.ao = VK_NULL_HANDLE; return; }
+    if (!gtao_on() || (vk_ray_world && sun_mask)) { gtao.ao = VK_NULL_HANDLE; return; }
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     TexBackend *raw = post_image(7, aw, ah), *filt = post_image(8, aw, ah);
@@ -11848,6 +11898,35 @@ static void ssgi_apply(TexBackend *tb) {
     TexBackend *raw = post_image_f(9, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT), *filt = post_image_f(10, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT);
     post_pc_big = pc;
     VkImageView in[2] = {gtao.depth, lit};
+    if (vk_ray_world && sun_mask && sss_normals) {
+
+        VkImageView src[3] = {gtao.depth,sss_normals,ssgi.albedo};
+        int saved = post_nearest_count;
+        post_nearest_count = 2;
+        post_pc_big = world_pc;
+        post_pass(cb, "bounce.frag", src, 3, raw, NULL, false);
+        post_pc_big = pc;
+        // A short two-scale bilateral filter keeps bounce and occlusion
+        // on the same side of both depth and normal discontinuities.
+        VkImageView f[3] = {post_view(raw),gtao.depth,sss_normals};
+        pc[20]=1;
+        post_pass(cb, "world_filter.frag", f, 3, filt, NULL, false);
+        pc[20]=2;
+        f[0]=post_view(filt);
+        post_pass(cb, "world_filter.frag", f, 3, raw, NULL, false);
+        pc[21]=world_pc[27];
+        pc[22]=gtao_env("LARECOMP_WORLD_OCCLUSION",.74f);
+        pc[26]=tb->width;
+        pc[27]=tb->height;
+        pc[30]=gtao_env("LARECOMP_WORLD_DEBUG",0);
+        VkImageView a[3] = {post_view(raw),gtao.depth,ssgi.albedo};
+        post_pass_ex(cb, "world_apply.frag", a, 3, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        post_pc_big=NULL;
+        post_nearest_count = saved;
+        static int logged;
+        if (!logged++) LOG("[world] diffuse paths %ux%u, sun %.2f %.2f %.2f\n",hw,hh,world_pc[24],world_pc[25],world_pc[26]);
+        return;
+    }
     post_pass(cb, "ssgi.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), gtao.depth};
     post_pass(cb, "ssgi_blur.frag", bin, 2, filt, NULL, false);
@@ -12541,6 +12620,16 @@ static void planar_emit(VkCommandBuffer cb, const PlDraw *d, float s, uint32_t w
     e->prev = d;
 }
 
+// Planar rendering replays the same G-buffer descriptors. Gate writes
+// on the GPU so the mirror does not append another copy of each mesh.
+static void world_mirror(VkCommandBuffer cb, bool pause) {
+    if (!vk_ray_world) return;
+    VkBuffer b = vk_ray_capture_info().buffer;
+    VkBufferCopy copy = {pause ? 56 : 52, 60, 4};
+    rec_CmdCopyBuffer(cb,b,b,1,&copy);
+    vk_full_barrier(cb);
+}
+
 static void planar_replay_pending(void) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t f = renderer_exec_frame();
@@ -12582,6 +12671,7 @@ static void planar_replay_pending(void) {
                           .pStencilAttachment = pl.stencil != VK_FORMAT_UNDEFINED ? &da : NULL};
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    world_mirror(cb,true);
     rec_CmdBeginRendering(cb, &ri);
     PlEmit em = {0};
     // (in the game's order: the shadow workers capture their parts at once, in any order, and the waterfall's
@@ -12602,6 +12692,7 @@ static void planar_replay_pending(void) {
     rec_CmdEndRendering(cb);
     ss_forget();
     vk_full_barrier(cb);
+    world_mirror(cb,false);
     ring_unpin();  // (its copies: until this submission is done)
     pl.done = pl.frame;  // (only now: planar_light lights what this drew, not a dropped frame's old images)
     static int nlog;
