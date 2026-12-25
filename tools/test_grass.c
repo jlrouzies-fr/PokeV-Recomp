@@ -68,11 +68,30 @@ int main(void) {
     assert(!a && !b);
     assert(fur_sources(13, body, skin, &a, &b));
     assert(!fur_sources(13, a, b, &x, &y));
-    assert(strstr(b, "gl_FragCoord.w>=0.5"));
+    assert(strstr(b, "density<.1") && strstr(b, "distanceFade"));
+    assert(starter_material(0) == 0);
+    assert(starter_material(0xe736118c39902ba2ull) == 6);
+    assert(fur_length(0xe736118c39902ba2ull) == 0);
+    assert(fur_length(0x1c4f055c3eee4d8dull) > fur_length(0xb95d31d14bc77cedull));
     save("fur.vert", a);
     save("fur.frag", b);
     save("fur.geom", fur_geometry());
     free(a);
     free(b);
+    const char *eye =
+        "#version 460\n"
+        "layout(set=1,binding=18) uniform S { vec4 rscale[65]; };\n"
+        "layout(set=1,binding=32) uniform sampler2D t0;\n"
+        "layout(location=2) in vec4 v2;\n"
+        "layout(location=1) out vec4 c1;\n"
+        "void main(){c1=texture(t0,v2.xy);}\n";
+    assert(!starter_eye_source(skin));
+    assert(!starter_eye(0, 0xf29f6d2685ac05b6ull));
+    assert(!starter_eye(0xff1075a4551d5f25ull, 0));
+    assert(starter_eye(0xff1075a4551d5f25ull, 0xf29f6d2685ac05b6ull));
+    char *wrapped = starter_eye_source(eye);
+    assert(wrapped && !starter_eye_source(wrapped));
+    save("eye.frag", wrapped);
+    free(wrapped);
     return 0;
 }

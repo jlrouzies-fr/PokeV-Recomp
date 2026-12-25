@@ -178,14 +178,19 @@ stages against synthetic inputs.
 ## Short fur and down
 
 Set `LARECOMP_FUR_SHELLS=1` to try the experimental coat on Sprigatito
-and Quaxly. Close-ups below 2 units of camera depth use the base surface.
+and Quaxly, warm edge shading on Fuecoco's outer skin and a small
+catchlight on the matching animated iris materials. The eye pass uses
+the existing normal sample, so it follows eye animation. It approximates
+a highlight and does not trace reflections. The reptile has no shells.
 The option defaults to off and works independently of the
 grass setting. The Vulkan renderer checks the body shader and the
 original albedo hash for each draw. Other creatures using the same
 shader keep their original silhouettes.
 
 The geometry follows skinned normals and fades out between 5 and 10
-game units. The pattern is fixed to the model UVs. These layers can
+game units. Head and body lengths differ. The pattern bends in UV
+space, with a green or neutral color mask to avoid the nose and beak.
+These are heuristic masks. Alternate colors may lose coverage. Layers can
 show aliasing, especially at seams. They use the existing material
 lighting and do not extend the shadow caster. Run
 `python tools/test_grass.py` to check both shell effects.

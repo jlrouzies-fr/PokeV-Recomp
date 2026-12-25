@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as folder:
                    cwd=root, check=True)
     subprocess.run([exe], cwd=folder, check=True)
     if shutil.which("glslc"):
-        for shader in ("shell.vert", "shell.geom", "shell.frag", "fur.vert", "fur.geom", "fur.frag"):
+        for shader in ("shell.vert", "shell.geom", "shell.frag", "fur.vert", "fur.geom", "fur.frag", "eye.frag"):
             subprocess.run(["glslc", "--target-env=vulkan1.2", shader, "-o", "test.spv"],
                            cwd=folder, check=True)
             if shutil.which("spirv-val"):

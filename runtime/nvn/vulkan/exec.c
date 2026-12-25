@@ -2328,6 +2328,7 @@ typedef struct {
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
+    bool starter_eyes;
     uint64_t shell_hash;     // only for opt-in surface shells, before prepared code is released
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
     VkBindingInfo binds[MAX_BIND];
@@ -2504,7 +2505,12 @@ static void compile_program(void *arg) {
     }
     if (!sv) {
         sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
-        if (sv) sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
+        char *eye = sv && p->starter_eyes ? starter_eye_source(p->fi->msl) : NULL;
+        if (eye) sf = vk_glsl_to_spirv(eye, STAGE_FRAGMENT, "eye fs", &nf);
+        free(eye);
+        p->starter_eyes = sf != NULL;
+        if (p->starter_eyes) LOG("[fur] iris shader enabled\n");
+        if (sv && !sf) sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
     }
     free(lvs);
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
@@ -2670,9 +2676,11 @@ static bool translate_program_now(Prog *p) {
     // The grass geometry stage already owns this pass when enabled.
     bool ground = !terrain && p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;");
     bool capture = vk_ray_capture_frame && (ground || p->vi->out_mask == 15 || p->vi->out_mask == 63);
-    if ((terrain || body || capture) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230) {
+    bool eyes = fur && atoi(fur) && p->fi->ntex == 3;
+    if ((terrain || body || eyes || capture) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230) {
         uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
         if (terrain || body) p->shell_hash = hash;
+        p->starter_eyes = eyes && hash == STARTER_EYE_HASH;
         if (capture && !strstr(p->fi->msl, "discard")) {
             p->capture_slots = ray_capture_slots(hash, p->vi->out_mask);
             p->capture_mixed = ray_mixed_pass(hash);
@@ -8864,7 +8872,10 @@ static void draw_(CmdRec *r, bool indexed) {
     if (coat) {
         NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[4]);
         const TexBackend *b = tex ? tex->backend : NULL;
-        if (b) shell_row[2] = fur_length(b->data_hash);
+        if (b) {
+            shell_row[2] = fur_length(b->data_hash);
+            shell_row[3] = (float)starter_material(b->data_hash);
+        }
     }
     bool lawn = pr->shell_hash && pr->gs && !coat;
     if (lawn && st.rt.ncolor >= 4 && pr->fi->ntex >= 5) {
@@ -9274,6 +9285,12 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     apply_scissor();
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
+    if (pr->starter_eyes) {
+        NvnTexture *iris = shader_texture_object(1, &pr->fi->tex[0]);
+        NvnTexture *base = shader_texture_object(1, &pr->fi->tex[2]);
+        const TexBackend *i = iris ? iris->backend : NULL, *b = base ? base->backend : NULL;
+        if (i && b && starter_eye(i->data_hash, b->data_hash)) rs0[3] = -32768.f;
+    }
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
     VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn);
     if (prof) prof_sets += SDL_GetTicksNS() - prof_t1_;
