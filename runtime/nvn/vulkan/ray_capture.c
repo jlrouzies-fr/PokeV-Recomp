@@ -436,3 +436,28 @@ char *world_point(const char *source) {
     free(result);
     return full;
 }
+
+// The 16-texture lighting variant evaluates cascades inline. Its t7 is
+// depth, not visibility. Only for the matched program, replace that block
+// with a read from t8 and take its normal no-cascade continuation. The
+// extra scale row is zero unless the draw actually bound a new mask.
+char *world_inline_sun(const char *source) {
+    const char *entry = "if (!p6) {\n    tgt = 6768u;";
+    if (!source || !strstr(source,"vec4 rscale[65]") || !strstr(source,"uniform sampler2D t8;") ||
+        !strstr(source,"uniform sampler2D t2;") || !strstr(source,"uniform sampler2DArray t9;") ||
+        !strstr(source,"r34 = 0x3f800000u;") || !strstr(source,"if (tgt == 6768u)")) return NULL;
+    const char *pos = strstr(source,entry);
+    if (!pos || strstr(pos+1,entry)) return NULL;
+    static const char branch[] =
+        "if(rscale[17].x>0.){\n"
+        "  vec2 uv=gl_FragCoord.xy/vec2(textureSize(t2,0));\n"
+        "  r34=floatBitsToUint(textureLod(t8,uv,0.).r);\n"
+        "  tgt=6768u;\n"
+        "}else ";
+    char *result=malloc(strlen(source)+sizeof branch);
+    if (!result) return NULL;
+    memcpy(result,source,pos-source);
+    strcpy(result+(pos-source),branch);
+    strcat(result,pos);
+    return result;
+}

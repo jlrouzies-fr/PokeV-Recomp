@@ -168,6 +168,9 @@ Those draws emit no raster primitives in world mode. The half-size guest
 cascade resolve is bypassed. The lighting pass reads a new t7 visibility
 image, with no minimum or distance blend against the original. The
 local light volume draws use finite rays to their interpolated centers.
+The matched 16-texture lighting variant reads depth at t7. Its replacement
+uses the spare t8 lookup and takes the inline shader's no-cascade branch.
+The first present initializes the geometry buffer before any live build.
 The sun and local lights use the same scene and transmission tests.
 
 The build runs on the graphics queue before the first supported light.

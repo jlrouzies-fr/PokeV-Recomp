@@ -2327,7 +2327,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
-    bool world_point;
+    bool world_point, world_inline;
     int world_kind, world_cutout;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
@@ -2515,6 +2515,13 @@ static void compile_program(void *arg) {
         free(eye);
         p->starter_eyes = sf != NULL;
         if (p->starter_eyes) LOG("[fur] iris shader enabled\n");
+        if (sv && !sf && p->world_inline) {
+            char *shader = world_inline_sun(p->fi->msl);
+            if (shader) sf = vk_glsl_to_spirv(shader, STAGE_FRAGMENT, "inline sunlight", &nf);
+            free(shader);
+            p->world_inline = sf != NULL;
+            if (!sf) LOG("[world] inline lighting variant unavailable\n");
+        }
         if (sv && !sf && p->world_point) {
             char *point = world_point(p->fi->msl);
             if (point) sf = vk_glsl_to_spirv(point, STAGE_FRAGMENT, "local shadows", &nf);
@@ -2711,6 +2718,10 @@ static bool translate_program_now(Prog *p) {
                                                "binding = 37) uniform sampler2D t5;"))
                 p->stone = slot;
         }
+    }
+    if (vk_ray_world && p->fi->ntex==16 && p->code[1] && p->cmax[1]>=0x230) {
+        uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
+        p->world_inline = hash==0x7219c78ab8093a5aull;
     }
     if (vk_ray_world && !p->vi->writes_layer && p->vi->out_mask < 256 && strstr(p->vi->msl, "cb5[0]") && p->code[1]) {
         uint64_t hash = p->cmax[1] < 0x230 ? 0 :
@@ -7331,6 +7342,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 
 // dyn / ndyn: the set's dynamic offsets are appended at dyn[*ndyn] (binding order, as vkCmdBindDescriptorSets takes
 // them); NULL for programs without dynamic buffers (compute).
+static VkImageView sun_mask;
 static _Thread_local uint64_t point_scene[2];
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
@@ -7410,6 +7422,11 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 rs[1 + t][0] = tex_sc[sg][t][0]; rs[1 + t][1] = tex_sc[sg][t][1]; rs[1 + t][2] = tex_fr[sg][t][0]; rs[1 + t][3] = tex_fr[sg][t][1];
             }
             int nt = si->ntex < 64 ? si->ntex : 64;
+            if (stage == 1 && p->world_inline) {
+                memset(rs[17],0,sizeof rs[17]);
+                rs[17][0] = pre_ii && sun_mask && pre_ii[8].imageView == sun_mask;
+                nt=17;
+            }
             if (stage == 1 && p->world_point) {
                 memcpy(rs[3],point_scene,sizeof point_scene);
                 nt=3;
@@ -8196,7 +8213,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 static void draw_(CmdRec *r, bool indexed);
 static float world_pc[32];
 
-static VkImageView sun_mask;
+
 static TexBackend *sun_dump, *bounce_dump;
 static void gtao_before_lighting(Prog *pr);
 static void gtao_mark(NvnTexture *target);
@@ -9310,8 +9327,9 @@ static void draw_(CmdRec *r, bool indexed) {
     }
 #undef FTEX
     if (lighting && sun_mask && pr->fi->ntex >= 8) {
-        fii[7].imageView = sun_mask;
-        fii[7].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        int slot = pr->world_inline ? 8 : 7;
+        fii[slot].imageView = sun_mask;
+        fii[slot].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     }
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
     bool movie_boxed = false;
@@ -11584,8 +11602,9 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         if (frame < vk_world_from || gtao_depth_i != 2 || !strstr(pr->fi->msl, "textureGather(t7,")) return;
     } else if (g_cur_fs_hash != 0xaa68a5939321c84aull || pr->fi->ntex != 14 ||
                frame < (uint64_t)gtao_env("LARECOMP_SUN_FROM", 0)) return;
-    NvnTexEntry *mask = gtao_tex_entry(pr->fi, 7);
-    if (!mask || !mask->tex || mask->tex->format != 1 || pr->fi->tex[7].type != TEXTYPE_2D) return;
+    int slot = pr->world_inline ? 8 : 7;
+    NvnTexEntry *mask = gtao_tex_entry(pr->fi, slot);
+    if (!mask || !mask->tex || mask->tex->format != 1 || pr->fi->tex[slot].type != TEXTYPE_2D) return;
     TexBackend *m = mask->tex->backend;
     if (!vk_ray_world && (!m || 2*m->width != gtao.pc[26] || 2*m->height != gtao.pc[27])) return;
     uint32_t mw = vk_ray_world ? ((uint32_t)gtao.pc[26]+1)/2 : m->width;
@@ -11627,6 +11646,11 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
+    static bool inline_log;
+    if (pr->world_inline && !inline_log) {
+        LOG("[world] inline cascade block replaced\n");
+        inline_log=true;
+    }
     if (frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP", 0)) sun_dump = dst;
     static int logged;
     if (vk_ray_world && !logged) LOG("[world] ray samples %.0f, paths %.0f, bounces %.0f\n",pc[29],world_pc[29],world_pc[28]);
