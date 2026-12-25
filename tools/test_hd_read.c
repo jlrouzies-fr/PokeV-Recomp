@@ -110,7 +110,15 @@ static void test_parser(void) {
     mk_header(d, 64, 64, 1, "DXT3", 0);
     CHECK(hd_dds_layout(d, sizeof d, 1 << 20, &o) == HD_DDS_FORMAT, "DXT3");
     mk_header(d, 64, 64, 1, "DX10", HD_DXGI_BC7);
-    put32(d + 140, 6);  // (a cube's array of 6)
+    put32(d + 140, 6);
+    CHECK(hd_dds_layout_layers(d, sizeof d, 148 + 6 * 4096, 6, &o) == HD_DDS_OK &&
+          o.layers == 6 && o.total == 6 * 4096, "six slices");
+    CHECK(hd_dds_layout_layers(d, sizeof d, 148 + 6 * 4096 - 1, 6, &o) == HD_DDS_TRUNCATED, "last slice short");
+    CHECK(hd_dds_layout_layers(d, sizeof d, 1 << 20, 5, &o) == HD_DDS_FORMAT, "layer mismatch");
+    CHECK(hd_dds_layout_layers(d, sizeof d, 1 << 20, 0, &o) == HD_DDS_SIZE, "zero layers");
+    put32(d + 136, 4);
+    CHECK(hd_dds_layout_layers(d, sizeof d, 1 << 20, 6, &o) == HD_DDS_FORMAT, "cube flag");
+    put32(d + 136, 0);
     CHECK(hd_dds_layout(d, sizeof d, 1 << 20, &o) == HD_DDS_FORMAT, "array");
     mk_header(d, 64, 64, 1, "DX10", HD_DXGI_BC7);
     put32(d + 132, 4);  // (3D)

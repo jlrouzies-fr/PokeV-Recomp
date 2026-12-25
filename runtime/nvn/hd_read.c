@@ -31,7 +31,13 @@ uint64_t hd_dds_level_bytes(const HdDds *o, uint32_t lv) {
 }
 
 int hd_dds_layout(const uint8_t *d, size_t len, uint64_t file_len, HdDds *o) {
+    return hd_dds_layout_layers(d, len, file_len, 1, o);
+}
+
+int hd_dds_layout_layers(const uint8_t *d, size_t len, uint64_t file_len, uint32_t layers, HdDds *o) {
     memset(o, 0, sizeof *o);
+    if (!layers || layers > 2048) return HD_DDS_SIZE;
+    o->layers = layers;
     // (the magic, and the header's own size field: 124)
     if (len < 128 || memcmp(d, "DDS ", 4) || rd32(d + 4) != 124) return HD_DDS_NOT_DDS;
     o->h = rd32(d + 12), o->w = rd32(d + 16), o->levels = rd32(d + 28);
@@ -40,10 +46,11 @@ int hd_dds_layout(const uint8_t *d, size_t len, uint64_t file_len, HdDds *o) {
     if (!memcmp(&fourcc, "DX10", 4)) {
         if (len < HD_DDS_HEADER) return HD_DDS_NOT_DDS;
         dxgi = rd32(d + 128);
-        // (one 2D texture: resource dimension 3, array size 1 - a cube or an array isn't a pack texture)
-        if (rd32(d + 132) != 3 || rd32(d + 140) != 1) return HD_DDS_FORMAT;
+        // D3D10_RESOURCE_DIMENSION_TEXTURE2D. Reject cubes even if arraySize happens to match.
+        if (rd32(d + 132) != 3 || (rd32(d + 136) & 4) || rd32(d + 140) != layers) return HD_DDS_FORMAT;
         o->off = HD_DDS_HEADER;
-    } else if (!memcmp(&fourcc, "DXT1", 4)) dxgi = HD_DXGI_BC1;
+    } else if (layers != 1) return HD_DDS_FORMAT;
+    else if (!memcmp(&fourcc, "DXT1", 4)) dxgi = HD_DXGI_BC1;
     else if (!memcmp(&fourcc, "DXT5", 4)) dxgi = HD_DXGI_BC3;
     switch (dxgi) {
     case HD_DXGI_BC7: case HD_DXGI_BC7_SRGB: case HD_DXGI_BC3: case HD_DXGI_BC3_SRGB: break;
@@ -58,6 +65,8 @@ int hd_dds_layout(const uint8_t *d, size_t len, uint64_t file_len, HdDds *o) {
     if (!o->levels) o->levels = 1;
     if (o->levels > HD_DDS_MAX_LEVELS || o->levels > full) return HD_DDS_LEVELS;
     for (uint32_t lv = 0; lv < o->levels; lv++) o->total += hd_dds_level_bytes(o, lv);  // (<= ~358 MB: no overflow)
+    o->total *= layers;  // 64-bit, bounded by 2048 layers of 16384-square blocks
+    if (layers > 1 && o->total > (256ull << 20)) return HD_DDS_SIZE;  // limit synchronous staging
     if (o->off + o->total > file_len) return HD_DDS_TRUNCATED;
     return HD_DDS_OK;
 }
@@ -66,8 +75,8 @@ const char *hd_dds_why(int err) {
     switch (err) {
     case HD_DDS_OK: return "ok";
     case HD_DDS_NOT_DDS: return "not a DDS file";
-    case HD_DDS_FORMAT: return "unsupported DDS format (BC7 / BC1 / BC3, one 2D image)";
-    case HD_DDS_SIZE: return "width or height out of range";
+    case HD_DDS_FORMAT: return "unsupported DDS format or layer count (BC7 / BC1 / BC3)";
+    case HD_DDS_SIZE: return "DDS dimensions, layer count or payload out of range";
     case HD_DDS_LEVELS: return "more mip levels than its size has";
     case HD_DDS_TRUNCATED: return "truncated";
     default: return "?";

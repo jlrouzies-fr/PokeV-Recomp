@@ -122,3 +122,23 @@ texture index, whether a replacement was loaded, render target count
 and Vulkan primitive topology. The `shader` field is the fragment shader
 hash. These are bindings at draw submission, including draws that can
 be occluded or discarded later. The trace cannot count visible pixels.
+## 2D array packs on Vulkan
+
+When a material uses a 2D texture array, replace the whole array with
+one DX10 DDS file named after the original array hash. The file must have
+the same number of layers in the same order. Encode all layers with
+matching dimensions, mip counts and DXGI format. Keep the original color
+space and all packed channels. A complete mip chain helps prevent shimmer.
+For example, to combine three already encoded slices in index order, run
+
+    python tools/za/dds_array.py combined.dds 00.dds 01.dds 02.dds
+
+The output path must be new and on a filesystem that supports hard links.
+The runtime accepts BC1, BC3 and BC7 arrays of up to 2048 layers and
+256 MiB of payload, subject to available GPU memory. Larger packs can
+stall loading since array DDS files currently upload synchronously.
+Missing files, rejected layouts and mismatched layer counts leave the
+original texture in use. Cube maps, multisampled images, PNG arrays and
+single-layer patches inside an array are unsupported. The regular PNG
+dump is for single images. Look for `[tex] HD array` in the log to see
+the replacement dimensions and number of layers.

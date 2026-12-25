@@ -16,10 +16,12 @@ extern "C" {  // (the start screen, launcher.mm: hd_pack_check)
 #define HD_DDS_MAX_DIM 16384  // (Vulkan's guaranteed 2D limit is 4096, the GPUs' 16384 or more; the pack's are <= 4096)
 #define HD_DDS_MAX_LEVELS 15  // (a full chain at 16384)
 enum { HD_DXGI_BC1 = 71, HD_DXGI_BC1_SRGB = 72, HD_DXGI_BC3 = 77, HD_DXGI_BC3_SRGB = 78, HD_DXGI_BC7 = 98, HD_DXGI_BC7_SRGB = 99 };
-typedef struct { uint32_t dxgi, w, h, levels, bpb; uint64_t off, total; } HdDds;  // (off: the first level; total: all levels)
+typedef struct { uint32_t dxgi, w, h, levels, bpb, layers; uint64_t off, total; } HdDds;  // (off: the first level; total: all levels)
 enum { HD_DDS_OK, HD_DDS_NOT_DDS, HD_DDS_FORMAT, HD_DDS_SIZE, HD_DDS_LEVELS, HD_DDS_TRUNCATED };
 // hdr: the file's first hdr_len bytes (at most HD_DDS_HEADER are read), file_len: its size. HD_DDS_OK or why not
 int hd_dds_layout(const uint8_t *hdr, size_t hdr_len, uint64_t file_len, HdDds *o);
+// Array packs must match the original layer count. Total includes all layers, in layer-major order.
+int hd_dds_layout_layers(const uint8_t *hdr, size_t hdr_len, uint64_t file_len, uint32_t layers, HdDds *o);
 uint32_t hd_dds_level_dim(uint32_t d, uint32_t lv);         // a level's width or height
 uint64_t hd_dds_level_bytes(const HdDds *o, uint32_t lv);  // a level's bytes in the file
 const char *hd_dds_why(int err);

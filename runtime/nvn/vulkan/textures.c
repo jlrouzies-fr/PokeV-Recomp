@@ -798,7 +798,7 @@ static bool hd_dds_image(const HdDds *o, VkImage *img, VmaAllocation *mem) {  //
     if (!hd_vram_room(o->total)) return false;
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
                             .imageType = VK_IMAGE_TYPE_2D, .format = hd_dds_vk(o->dxgi), .extent = {o->w, o->h, 1},
-                            .mipLevels = o->levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .mipLevels = o->levels, .arrayLayers = o->layers, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
@@ -811,14 +811,15 @@ static void hd_dds_install(NvnTexture *t, TexBackend *b, uint64_t h, const HdDds
                            VkBuffer src, uint64_t src_off) {
     destroy_image(b);
     b->image = img, b->mem = mem, b->format = hd_dds_vk(o->dxgi);
-    b->width = o->w, b->height = o->h, b->depth = 1, b->layers = 1, b->levels = o->levels, b->samples = 1;
+    b->width = o->w, b->height = o->h, b->depth = 1, b->layers = o->layers, b->levels = o->levels, b->samples = 1;
     b->aspect = VK_IMAGE_ASPECT_COLOR_BIT, b->base_type = VK_IMAGE_VIEW_TYPE_2D, b->astc_bw = b->astc_bh = 0;
+    if (o->layers > 1) b->base_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     b->hd = true, b->sx = (float)o->w / (float)t->width, b->sy = (float)o->h / (float)t->height;
     VkCommandBuffer cb = vk_upload_cmd();
     vk_image_init_layout(cb, img, VK_IMAGE_ASPECT_COLOR_BIT);
     uint64_t at = 0;
-    for (uint32_t lv = 0; lv < o->levels; lv++) {
-        VkBufferImageCopy rg = {.bufferOffset = src_off + at, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1},
+    for (uint32_t layer = 0; layer < o->layers; layer++) for (uint32_t lv = 0; lv < o->levels; lv++) {
+        VkBufferImageCopy rg = {.bufferOffset = src_off + at, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
                                 .imageExtent = {hd_dds_level_dim(o->w, lv), hd_dds_level_dim(o->h, lv), 1}};
         rec_CmdCopyBufferToImage(cb, src, img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
         at += hd_dds_level_bytes(o, lv);
@@ -845,7 +846,7 @@ static bool hd_load_dds(NvnTexture *t, TexBackend *b, uint64_t h, const char *pa
     HdDds o;
     VkImage img;
     VmaAllocation mem;
-    bool ok = hd_dds_check(hd_dds_layout(hdr, got, len > 0 ? (uint64_t)len : 0, &o), path) && hd_dds_image(&o, &img, &mem);
+    bool ok = hd_dds_check(hd_dds_layout_layers(hdr, got, len > 0 ? (uint64_t)len : 0, b->layers, &o), path) && hd_dds_image(&o, &img, &mem);
     if (!ok) { fclose(f); return false; }
     VkSpan sp = vk_transient(o.total, 16);
     if (fseek(f, (long)o.off, SEEK_SET) || fread(sp.ptr, 1, o.total, f) != o.total) {
@@ -1263,6 +1264,20 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
         create_image(t, b);
     } else if (b->hd) {
         return;
+    }
+    // A multilevel array needs all its slices at once. The single-image reader queue
+    // and PNG fallback do not carry layer counts, so load matching DX10 files here.
+    if (t->target == 4 && b->layers > 1 && b->depth == 1 && b->samples == 1 &&
+        b->aspect == VK_IMAGE_ASPECT_COLOR_BIT && !b->scalable && !b->gpu_owned &&
+        !b->dynamic && !b->pending_rgba && !(t->flags & 0x10) && hd_on > 0 &&
+        hd_set_has(&hd_sets[1], h)) {
+        char path[96];
+        snprintf(path, sizeof path, "textures/hd/%016llx.dds", (unsigned long long)h);
+        if (hd_load_dds(t, b, h, path)) {
+            LOG("[tex] HD array %016llx: %ux%u, %u layers, %u levels\n",
+                (unsigned long long)h, b->width, b->height, b->layers, b->levels);
+            return;
+        }
     }
     if (hd_candidate(t, b)) {
         // (the pack's .dds read ahead on the hd readers; the button prompts' set and .png: on the spot, as before)
