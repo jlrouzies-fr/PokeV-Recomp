@@ -2328,6 +2328,7 @@ typedef struct {
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
+    bool canopy;
     bool starter_eyes;
     uint64_t shell_hash;     // only for opt-in surface shells, before prepared code is released
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
@@ -2486,7 +2487,7 @@ static void compile_program(void *arg) {
     }
     if (p->capture_slots) {
         char *vs = ray_capture_vertex(p->vi->msl, p->capture_slots);
-        char *gs = ray_capture_geometry(p->capture_slots, p->stone);
+        char *gs = ray_capture_geometry(p->capture_slots, p->canopy ? -1 : p->stone);
         if (vs && gs) {
             sv = vk_glsl_to_spirv(vs, STAGE_VERTEX, "capture vs", &nv);
             if (sv) p->gs = vk_compile_glsl(gs, STAGE_GEOMETRY, "capture gs");
@@ -2529,7 +2530,7 @@ static void compile_program(void *arg) {
     VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT;
     if (p->capture_slots) stages |= VK_SHADER_STAGE_GEOMETRY_BIT;
     VkShaderStageFlags materials = VK_SHADER_STAGE_FRAGMENT_BIT;
-    if (p->stone) materials |= VK_SHADER_STAGE_GEOMETRY_BIT;
+    if (p->stone || p->canopy) materials |= VK_SHADER_STAGE_GEOMETRY_BIT;
     p->layout = make_layout(p, 2, stages, materials);
     atomic_fetch_add(&stat_compiles, 1);
     if (!p->vs || !p->fs) LOG("[shader] vs/fs %llx %llx: shader module creation failed\n", (unsigned long long)p->code[0], (unsigned long long)p->code[1]);
@@ -2675,7 +2676,7 @@ static bool translate_program_now(Prog *p) {
     bool body = fur && atoi(fur) && p->vi->out_mask == 13 && p->fi->ntex >= 5;
     // The grass geometry stage already owns this pass when enabled.
     bool ground = !terrain && p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;");
-    bool capture = vk_ray_capture_frame && (ground || p->vi->out_mask == 15 || p->vi->out_mask == 63);
+    bool capture = vk_ray_capture_frame && (ground || (vk_ray_sun && (p->vi->out_mask == 61 || p->vi->out_mask == 31)) || p->vi->out_mask == 15 || p->vi->out_mask == 63);
     bool eyes = fur && atoi(fur) && p->fi->ntex == 3;
     if ((terrain || body || eyes || capture) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230) {
         uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
@@ -2684,6 +2685,11 @@ static bool translate_program_now(Prog *p) {
         if (capture && !strstr(p->fi->msl, "discard")) {
             p->capture_slots = ray_capture_slots(hash, p->vi->out_mask);
             p->capture_mixed = ray_mixed_pass(hash);
+            p->canopy = vk_ray_sun && (p->capture_slots == 5 || (p->capture_mixed && p->capture_slots == 4)) &&
+                        strstr(p->fi->msl, "binding = 8) uniform CB8") &&
+                        strstr(p->fi->msl, p->capture_slots == 5 ? "binding = 33) uniform sampler2D t1;" :
+                                                               "binding = 34) uniform sampler2D t2;");
+            if (p->capture_slots == 5 && !p->canopy) p->capture_slots = 0;
             const char *relief = ENV("LARECOMP_STONE_RELIEF");
             int slot = stone_slot(hash);
             bool path = p->capture_slots == 6 && ENV("LARECOMP_PATH_HEIGHT") && atoi(ENV("LARECOMP_PATH_HEIGHT")) &&
@@ -8138,6 +8144,8 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 }
 
 static void draw_(CmdRec *r, bool indexed);
+static VkImageView sun_mask;
+static TexBackend *sun_dump;
 static void gtao_before_lighting(Prog *pr);
 static void gtao_mark(NvnTexture *target);
 static bool gtao_is_lighting(Prog *pr);
@@ -8912,7 +8920,7 @@ static void draw_(CmdRec *r, bool indexed) {
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
     bool lighting = gtao_is_lighting(pr);
-    if (lighting) gtao_before_lighting(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
+    if (lighting) { sun_mask = VK_NULL_HANDLE; gtao_before_lighting(pr); }  // (GTAO from the scene depth, before the lighting reads the G-buffer)
     if (water_is_surface(pr)) {
         water_before();
         SWL();  // (a worker's water draw: after the frame's first - sw_walk_risky)
@@ -9167,11 +9175,16 @@ static void draw_(CmdRec *r, bool indexed) {
     PROF_T0();
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
     if (pr->capture_slots && st.rt.ncolor >= 4 && vk_ray_capture_due(vk_frame_counter() + 1)) {
-        if (!pr->capture_mixed) capture_row[2] = 1;
+        if (pr->capture_slots == 5) capture_row[2] = 2;
+        else if (!pr->capture_mixed) capture_row[2] = 1;
         else if (pr->fi->ntex > 2) {
             NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[2]);
             const TexBackend *b = tex ? tex->backend : NULL;
             if (b && ray_solid_material(b->data_hash)) capture_row[2] = 1;
+            else if (pr->canopy && b && (b->data_hash == 0x16f2de6f86ca7c07ull || b->data_hash == 0x2b9345db0f909d2full ||
+                        b->data_hash == 0xecbc868038d0b3ffull || b->data_hash == 0x3738c86b6861c667ull ||
+                        b->data_hash == 0x7cd95554f6d77a11ull || b->data_hash == 0xc5aeac1659558a1eull ||
+                        b->data_hash == 0xcf607a223af291ddull)) capture_row[2] = 2;
         }
     }
     const float *vertex_row = (coat || lawn) ? shell_row : pr->capture_slots ? capture_row : NULL;
@@ -9202,6 +9215,10 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
 #undef FTEX
+    if (lighting && sun_mask && pr->fi->ntex == 14) {
+        fii[7].imageView = sun_mask;
+        fii[7].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    }
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
     bool movie_boxed = false;
     if (st.rt.ncolor && st.rt.color[0]) {
@@ -10477,7 +10494,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[20];  // 17: signed skin correction, 18/19: optional comparison
+    static TexBackend img[21];  // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
@@ -11425,7 +11442,7 @@ static int gtao_depth_i = 1;  // (the last lighting variant matched: its depth t
 static bool gtao_is_lighting_(Prog *pr);
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return gtao_depth_i = 1, true;
-    if (!(gtao_on() || ssgi_on() || water_on() || sss_strength()) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    if (!(gtao_on() || ssgi_on() || water_on() || sss_strength() || vk_ray_sun) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
     SWL_AT(9186);
     bool r = gtao_is_lighting_(pr);
     SWU();
@@ -11459,10 +11476,52 @@ static bool gtao_is_lighting_(Prog *pr) {
 }
 
 // Before the frame's first lighting draw (outside any pass): GTAO and its filter into post images 6 / 7.
+// Scarlet outdoor deferred light: t7 holds half-resolution sun visibility.
+// Preserve the game's own depth-aware upsampling, BRDF and ambient light.
+static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint64_t scene, uint64_t frame) {
+    if (!scene || !normal || g_cur_fs_hash != 0xaa68a5939321c84aull || pr->fi->ntex != 14 ||
+        frame < (uint64_t)gtao_env("LARECOMP_SUN_FROM", 0)) return;
+    NvnTexEntry *mask = gtao_tex_entry(pr->fi, 7);
+    if (!mask || !mask->tex || mask->tex->format != 1 || pr->fi->tex[7].type != TEXTYPE_2D) return;
+    TexBackend *m = mask->tex->backend;
+    if (!m || 2*m->width != gtao.pc[26] || 2*m->height != gtao.pc[27]) return;
+    const Range *light = &st.ubuf[1][1];
+    if (!light->addr || light->size < 32) return;
+    const float *dir = (const float *)(uintptr_t)light->addr;
+    float len2 = dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2];
+    if (!(len2 > .98f && len2 < 1.02f && dir[1] < -.025f && dir[4]+dir[5]+dir[6] > .01f)) return;
+    VkImageView native = vk_view(mask->tex, &mask->view, mask->has_view, false, TEXTYPE_2D);
+    if (!native) return;
+    float pc[32];
+    memcpy(pc, gtao.pc, sizeof pc);
+    for (int i=0;i<3;i++) pc[20+i] = -dir[i];
+    uint32_t lo = (uint32_t)scene, hi = (uint32_t)(scene >> 32);
+    memcpy(pc+19, &lo, 4);
+    memcpy(pc+23, &hi, 4);
+    pc[24] = m->width;
+    pc[25] = m->height;
+    pc[28] = fminf(.06f, fmaxf(.001f, gtao_env("LARECOMP_SUN_RADIUS", .016f)));
+    pc[29] = fminf(1, fmaxf(0, gtao_env("LARECOMP_SUN_STRENGTH", 1)));
+    VkImageView in[] = {depth,normal,native};
+    TexBackend *dst = post_image(20,m->width,m->height);
+    int nearest=post_nearest_count;
+    post_nearest_count=3;
+    const float *saved=post_pc_big;
+    post_pc_big=pc;
+    post_pass(vk_cmd(),"sun.frag",in,3,dst,NULL,false);
+    post_pc_big=saved;
+    post_nearest_count=nearest;
+    sun_mask=post_view(dst);
+    if (frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP", 0)) sun_dump = dst;
+    static int logged;
+    if (!logged++) LOG("[sun] active frame %llu %ux%u towards %.4f %.4f %.4f radius %.4f strength %.2f\n",
+        (unsigned long long)frame,m->width,m->height,pc[20],pc[21],pc[22],pc[28],pc[29]);
+}
+
 static void gtao_before_lighting(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
-    if (!(gtao_on() || ssgi_on() || water_on() || sss_strength()) || gtao.frame == frame + 1 || frame < (uint64_t)gtao_env("LARECOMP_GTAO_FROM", 0)) return;  // (_FROM: on from that frame - A/B tests)
+    if (!(gtao_on() || ssgi_on() || water_on() || sss_strength() || vk_ray_sun) || gtao.frame == frame + 1 || frame < (uint64_t)gtao_env("LARECOMP_GTAO_FROM", 0)) return;  // (_FROM: on from that frame - A/B tests)
     gtao.frame = frame + 1;
     NvnTexEntry *de = gtao_tex_entry(pr->fi, gtao_depth_i);
     const Range *cam = &st.ubuf[1][2];
@@ -11539,14 +11598,18 @@ static void gtao_before_lighting(Prog *pr) {
                           ne ? ne->tex->height : 0, nv ? "used" : "not used (the depth's)");
     }
     sss_normals = nv;
+    uint64_t scene = nv && g_vk.ray_query ? vk_ray_scene_address(pc) : 0;
+    if (vk_ray_sun && scene) {
+        vk_end_pass();
+        sun_visibility(pr,dv,nv,scene,frame);
+    }
     if (!gtao_on()) { gtao.ao = VK_NULL_HANDLE; return; }
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     TexBackend *raw = post_image(7, aw, ah), *filt = post_image(8, aw, ah);
     post_pc_big = pc;
     VkImageView in[2] = {dv, nv ? nv : dv};
-    uint64_t scene = nv && g_vk.ray_query ? vk_ray_scene_address(pc) : 0;
-    if (scene) {
+    if (scene && vk_ray_ao) {
         // Only the raw AO shader has two spare words (cam.w and the later
         // compositing strength). Preserve the shared push block for all other passes.
         float rq[32];
@@ -11586,6 +11649,10 @@ static void ssgi_apply(TexBackend *tb);
 static TexBackend *skin_pair[2];
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
+    if (sun_dump) {
+        renderer_save_texture_tex(sun_dump, "build/sun.png");
+        sun_dump = NULL;
+    }
     if (!skin_pair[0] || frame != skin_pair_frame) return;
     for (int i = 0; i < 2; i++) {
         char path[128];
@@ -13546,7 +13613,7 @@ static bool sw_walk_risky_(void) {
     __typeof__(fc[0]) *fe = &fc[(c1 >> 4 ^ c1 >> 13) & 511];
     bool known = fe->code == c1 && fe->frame == fr;
     if (known && fe->light > 0) return true;  // (the lighting draw, as this frame's walk found)
-    bool light_pre = (gtao_on() || ssgi_on() || water_on() || sss_strength()) && (!known || fe->light < 0);
+    bool light_pre = (gtao_on() || ssgi_on() || water_on() || sss_strength() || vk_ray_sun) && (!known || fe->light < 0);
     bool special = water_pre || light_pre;
     if (!any && !special) return false;
     ShaderKey vkey = {0}, fkey = {0};  // (the program, as draw_ finds it)

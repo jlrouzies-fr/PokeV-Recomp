@@ -291,6 +291,56 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texture(t, uv); }\n";
     }
+    if (!strcmp(name, "sun.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "#extension GL_EXT_ray_query : require\n"
+            "layout(binding=0) uniform sampler2D dep;\n"
+            "layout(binding=1) uniform sampler2D norms;\n"
+            "layout(binding=2) uniform sampler2D original;\n"
+            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
+            "layout(location=0) out vec4 color;\n"
+            "void main(){\n"
+            "    ivec2 pixel=ivec2(gl_FragCoord.xy);\n"
+            "    float base=texelFetch(original,pixel,0).r;\n"
+            "    color=vec4(base,base,1.,1.);\n"
+            "    ivec2 p=clamp(ivec2(gl_FragCoord.xy*pc.dims.zw/pc.dims.xy),ivec2(0),textureSize(dep,0)-1);\n"
+            "    vec2 uv=(vec2(p)+.5)/pc.dims.zw;\n"
+            "    float z=texelFetch(dep,p,0).r;\n"
+            "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1.,-1.),z,1.);\n"
+            "    if(z<=0.||abs(h.w)<1e-6)return;\n"
+            "    vec3 P=h.xyz/h.w;\n"
+            "    float dist=length(P-pc.eye.xyz);\n"
+            "    if(dist>70.)return;\n"
+            "    uvec3 b=uvec3(round(texelFetch(norms,p,0).rgb*255.));\n"
+            "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
+            "    vec3 n=vec3(e,1.-abs(e.x)-abs(e.y));\n"
+            "    if(n.z<0.) n.xy=(1.-abs(e.yx))*sign(e.xy);\n"
+            "    n=normalize(n);\n"
+            "    vec3 L=normalize(pc.sun.xyz);\n"
+            "    if(dot(n,L)<0.)n=-n;\n"
+            "    vec3 origin=P+n*(.011+.00045*dist);\n"
+            "    vec3 T=normalize(cross(L,abs(L.y)<.98?vec3(0,1,0):vec3(1,0,0)));\n"
+            "    vec3 B=cross(L,T);\n"
+            "    uvec2 addr=floatBitsToUint(vec2(pc.eye.w,pc.sun.w));\n"
+            "    float phase=6.283185*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
+            "    float hits=0.;\n"
+            "    const int taps=12;\n"
+            "    for(int i=0;i<taps;i++){\n"
+            "        float theta=phase+float(i)*2.39996323;\n"
+            "        vec3 dir=L+pc.opts.x*sqrt((float(i)+.5)/float(taps))*(cos(theta)*T+sin(theta)*B);\n"
+            "        rayQueryEXT q;\n"
+            "        rayQueryInitializeEXT(q,accelerationStructureEXT(addr),gl_RayFlagsOpaqueEXT|gl_RayFlagsTerminateOnFirstHitEXT,255,origin,.023,dir,85.);\n"
+            "        while(rayQueryProceedEXT(q)){}\n"
+            "        if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionTriangleEXT)hits+=1.;\n"
+            "    }\n"
+            "    float visibility=1.-hits/float(taps);\n"
+            "    // Keep the native shadow for uncaptured casters and outside the capture radius.\n"
+            "    float v=mix(base,min(base,visibility),pc.opts.y*(1.-smoothstep(43.,70.,dist)));\n"
+            "    color=vec4(v,base,visibility,1.);\n"
+            "}\n";
+    }
     if (!strcmp(name, "sss.frag")) {
         *stage = STAGE_FRAGMENT;
         return

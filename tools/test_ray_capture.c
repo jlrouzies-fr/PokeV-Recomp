@@ -69,6 +69,11 @@ int main(void) {
     assert(!ray_capture_vertex(vert,6));
     assert(!ray_capture_vertex(NULL,4));
     assert(!ray_capture_geometry(7,0));
+    assert(ray_capture_slots(0x7445a74eeafa92f0ull,31)==5);
+    assert(ray_capture_slots(0x7445a74eeafa92f0ull,15)==0);
+    assert(ray_capture_slots(0xf6336c19a7f82989ull,15)==4);
+    assert(!ray_capture_geometry(6,-1));
+    assert(!ray_capture_geometry(2,-1));
     assert(stone_slot(0xc379d7e56be71f36ull)==3);
     assert(stone_slot(0x9be7c13124892d4full)==5);
     assert(stone_slot(0)==0);
@@ -80,8 +85,9 @@ int main(void) {
     assert(!ray_capture_geometry(4,4));
     char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
                        ray_capture_geometry(4,3), ray_capture_geometry(4,5),
-                       ray_capture_vertex(ground,2), ray_capture_geometry(2,0), ray_capture_geometry(6,3)};
-    const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom"};
+                       ray_capture_vertex(ground,2), ray_capture_geometry(2,0), ray_capture_geometry(6,3),
+                       ray_capture_geometry(4,-1), ray_capture_geometry(5,-1)};
+    const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom","branch.geom","canopy.geom"};
     for (size_t i=0;i<sizeof paths/sizeof paths[0];i++) {
         FILE *f=fopen(paths[i],"wb");
         assert(sources[i] && f && fputs(sources[i],f)>=0);

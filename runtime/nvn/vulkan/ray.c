@@ -223,7 +223,8 @@ done:
 uint64_t vk_ray_capture_frame;
 static RayBuffer capture;
 static uint64_t captured_seq;
-static bool refresh, ray_ao;
+static bool refresh;
+bool vk_ray_sun, vk_ray_ao;
 static _Atomic uint64_t target;
 static RayView current, last_attempt;
 static uint64_t retry_after;
@@ -231,13 +232,14 @@ static uint64_t retry_after;
 bool vk_ray_capture_due(uint64_t frame) {
     return frame && frame == atomic_load_explicit(&target, memory_order_relaxed);
 }
-enum { CAPACITY = 131072, HEADER_BYTES = 16, TRI_BYTES = 48 };
+enum { CAPACITY = 524288, HEADER_BYTES = 16, TRI_BYTES = 48 };
 
 void vk_ray_capture_init(void) {
     const char *opt = ENV("LARECOMP_RAY_CAPTURE_FRAME");
     const char *ao = ENV("LARECOMP_RAY_AO"), *follow = ENV("LARECOMP_RAY_REFRESH");
-    ray_ao = ao && atoi(ao);
-    refresh = ray_ao && follow && atoi(follow);
+    vk_ray_ao = ao && atoi(ao);
+    vk_ray_sun = ENV("LARECOMP_RAY_SUN") && atoi(ENV("LARECOMP_RAY_SUN"));
+    refresh = vk_ray_sun || (vk_ray_ao && follow && atoi(follow));
     long long frame = opt && *opt ? strtoll(opt, NULL, 10) : 0;
     if (frame <= 0 && !refresh) return;
     if (frame <= 0) frame = 1;
@@ -282,7 +284,7 @@ static WorldBuild building;
 static uint64_t retire_seq;
 
 uint64_t vk_ray_scene_address(const float *camera) {
-    if (!vk_ray_capture_frame || !ray_ao) return 0;
+    if (!vk_ray_capture_frame || !(vk_ray_ao || vk_ray_sun)) return 0;
     if (!ray_view_update(&current, vk_frame_counter() + 1, camera)) return 0;
     if (active.view.frame && ray_distance2(&active.view, &current) > 24 * 24) return 0;
     return active.address;
@@ -427,5 +429,5 @@ void vk_ray_capture_present(uint64_t frame) {
         LOG("[ray] captured %u/%u triangles bounds (%.3f %.3f %.3f) to (%.3f %.3f %.3f)\n",
             kept, count, low[0], low[1], low[2], high[0], high[1], high[2]);
     }
-    if (ray_ao && !ray_build_world(kept)) LOG("[ray] scene build failed\n");
+    if ((vk_ray_ao || vk_ray_sun) && !ray_build_world(kept)) LOG("[ray] scene build failed\n");
 }

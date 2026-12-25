@@ -12,6 +12,7 @@ bool ray_mixed_pass(uint64_t hash) {
 
 bool ray_solid_material(uint64_t albedo) {
     switch (albedo) {
+        case 0x2cac00cc84b8ab70ull:
         case 0xd0dd9aef80fda81bull:  // trunks and exposed roots
         case 0x0b3e768de153165bull:
         case 0x1d03a43bd8bd857aull:
@@ -35,7 +36,10 @@ bool ray_solid_material(uint64_t albedo) {
 
 int ray_capture_slots(uint64_t hash, uint32_t outputs) {
     if (outputs == 3 && (hash == 0x36be4e67b917a52eull || hash == 0x950f4f0e19af878eull)) return 2;
+    if (outputs == 61 && hash == 0x3d29d0c7102a6831ull) return 6; // rock faces, unused location 1
+    if (outputs == 31 && hash == 0x7445a74eeafa92f0ull) return 5;
     if (outputs == 15) {
+        if (hash == 0xf6336c19a7f82989ull) return 4;
         if (ray_mixed_pass(hash)) return 4;
         switch (hash) {
             case 0x5621b8bfd60c963eull:  // walls, roofs
@@ -56,7 +60,7 @@ static const char vertex_tail[] =
     "layout(location=7) flat out uint rayEnabled;\n"
     "void main(){\n"
     "  shellOriginal();\n"
-    "  rayEnabled=uint(rayRow.z>0.0); rayWorld=vec4(0);\n"
+    "  rayEnabled=uint(rayRow.z); rayWorld=vec4(0);\n"
     "  if(rayEnabled!=0u){\n"
     "    mat4 vp=mat4(uintBitsToFloat(cb5[0]),uintBitsToFloat(cb5[1]),uintBitsToFloat(cb5[2]),uintBitsToFloat(cb5[3]));\n"
     "    rayWorld=inverse(vp)*gl_Position;\n"
@@ -71,19 +75,28 @@ static const char terrain_tail[] =
     "layout(location=7) flat out uint rayEnabled;\n"
     "void main(){\n"
     "  shellOriginal();\n"
-    "  rayEnabled=uint(rayRow.z>0.0); rayWorld=vec4(v1.xyz,1.0);\n"
+    "  rayEnabled=uint(rayRow.z); rayWorld=vec4(v1.xyz,1.0);\n"
     "}\n";
 
 char *ray_capture_vertex(const char *source, int slots) {
-    if (!source || (slots != 2 && slots != 4 && slots != 6) ||
+    if (!source || (slots != 2 && slots != 4 && slots != 5 && slots != 6) ||
         !strstr(source, slots == 2 ? "uvec4 cb5[32]" : "uvec4 cb5[16]") ||
         strstr(source, "binding = 18") || strstr(source, "gl_ClipDistance") || strstr(source, "gl_Layer")) return NULL;
+    bool sparse = slots == 6 && !strstr(source, "layout(location = 1) out vec4 v1;") &&
+                  !strstr(source, "layout(location = 1) out ");
     for (int i = 0; i < slots; ++i) {
+        if (sparse && i == 1) continue;
         char decl[64];
         snprintf(decl, sizeof decl, "layout(location = %d) out vec4 v%d;", i, i);
         if (!strstr(source, decl)) return NULL;
     }
-    return shell_wrap(source, slots == 2 ? terrain_tail : vertex_tail);
+    // Fill the gap only for the known five-output rock variant.
+    if (sparse) {
+        char tail[sizeof vertex_tail + 128];
+        snprintf(tail, sizeof tail, "layout(location=1) out vec4 unusedRock;\n%s", vertex_tail);
+        return shell_wrap(source, tail);
+    }
+    return shell_wrap(source, slots == 2 || slots == 5 ? terrain_tail : vertex_tail);
 }
 
 int stone_slot(uint64_t hash) {
@@ -159,6 +172,43 @@ static const char relief[] =
 
 // The counter counts attempted writes. Consumers must clamp it to capacity.
 // Exclude degenerate geometry and nonfinite positions before the AS build.
+static const char leaves[] =
+    "#define CANOPY\n"
+    "#if SLOTS == 5\n"
+    "layout(set=1,binding=33) uniform sampler2D leaf;\n"
+    "#else\n"
+    "layout(set=1,binding=34) uniform sampler2D leaf;\n"
+    "#endif\n"
+    "layout(set=1,binding=8,std140) uniform LeafMaterial { uvec4 cb8[2]; };\n"
+    "// Raster triangles stay intact. Only opaque portions enter the ray proxy.\n"
+    "void leafCell(vec3 p[3], vec2 uv[3], vec2 a, vec2 b, vec2 c){\n"
+    "    vec2 mid=(a+b+c)/3.;\n"
+    "    vec2 st=uv[0]+(uv[1]-uv[0])*mid.x+(uv[2]-uv[0])*mid.y;\n"
+    "    if(textureLod(leaf,st,0.).a<.45)return;\n"
+    "    uint first=atomicAdd(dst.count,1u);\n"
+    "    if(first>=dst.capacity)return;\n"
+    "    vec3 u=p[1]-p[0],v=p[2]-p[0];\n"
+    "    dst.v[first*3+0]=vec4(p[0]+u*a.x+v*a.y,1.);\n"
+    "    dst.v[first*3+1]=vec4(p[0]+u*b.x+v*b.y,1.);\n"
+    "    dst.v[first*3+2]=vec4(p[0]+u*c.x+v*c.y,1.);\n"
+    "}\n"
+    "void leafProxy(vec3 p[3],float depth){\n"
+    "    vec4 tr=uintBitsToFloat(cb8[1]);\n"
+    "    vec2 uv[3];\n"
+    "    for(int i=0;i<3;i++){\n"
+    "        uv[i]=(a0[i].xy-tr.zw)*tr.xy;\n"
+    "        uv[i].y=1.-uv[i].y;\n"
+    "    }\n"
+    "    int grid=depth<16.?6:depth<32.?3:1;\n"
+    "    float stepSize=1./float(grid);\n"
+    "    vec2 dx=vec2(stepSize,0),dy=dx.yx;\n"
+    "    for(int i=0;i<grid;i++)for(int j=0;j<grid-i;j++){\n"
+    "        vec2 a=vec2(i,j)*stepSize;\n"
+    "        leafCell(p,uv,a,a+dx,a+dy);\n"
+    "        if(i+j+1<grid)leafCell(p,uv,a+dx,a+dx+dy,a+dy);\n"
+    "    }\n"
+    "}\n";
+
 static const char geometry[] =
     "#version 460\n"
     "#define SLOTS %d\n"
@@ -177,15 +227,18 @@ static const char geometry[] =
     "layout(location=2) in vec4 a2[]; layout(location=2) out vec4 b2;\n"
     "layout(location=3) in vec4 a3[]; layout(location=3) out vec4 b3;\n"
     "#endif\n"
-    "#if SLOTS == 6\n"
+    "#if SLOTS >= 5\n"
     "layout(location=4) in vec4 a4[]; layout(location=4) out vec4 b4;\n"
+    "#endif\n"
+    "#if SLOTS == 6\n"
     "layout(location=5) in vec4 a5[]; layout(location=5) out vec4 b5;\n"
     "#endif\n"
     "invariant gl_Position;\n"
+    "%s"
     "void recordTriangle(){\n"
     "  if(enabledIn[0]==0u) return;\n"
     "  vec3 z=vec3(gl_in[0].gl_Position.w,gl_in[1].gl_Position.w,gl_in[2].gl_Position.w);\n"
-    "  if(all(greaterThan(z,vec3(42))) || all(lessThan(z,vec3(-4)))) return;\n"
+    "  if(all(greaterThan(z,vec3(90))) || all(lessThan(z,vec3(-35)))) return;\n"
     "  vec3 p[3];\n"
     "  for(int i=0;i<3;i++){\n"
     "    p[i]=world[i].xyz/world[i].w;\n"
@@ -193,6 +246,9 @@ static const char geometry[] =
     "  }\n"
     "  vec3 n=cross(p[1]-p[0],p[2]-p[0]);\n"
     "  if(dot(n,n)<1e-14) return;\n"
+    "#ifdef CANOPY\n"
+    "  if(enabledIn[0]==2u){leafProxy(p,max(z.x,max(z.y,z.z)));return;}\n"
+    "#endif\n"
     "  uint first=atomicAdd(dst.count,1u);\n"
     "  if(first<dst.capacity) for(uint i=0;i<3;i++) dst.v[first*3+i]=vec4(p[i],1);\n"
     "}\n"
@@ -208,8 +264,11 @@ static const char geometry[] =
     "#if SLOTS >= 4\n"
     "    b2=a2[i]; b3=a3[i];\n"
     "#endif\n"
+    "#if SLOTS >= 5\n"
+    "    b4=a4[i];\n"
+    "#endif\n"
     "#if SLOTS == 6\n"
-    "    b4=a4[i]; b5=a5[i];\n"
+    "    b5=a5[i];\n"
     "#endif\n"
     "    EmitVertex();\n"
     "  }\n"
@@ -220,10 +279,12 @@ static const char geometry[] =
     "}\n";
 
 char *ray_capture_geometry(int slots, int stone) {
+    bool canopy = stone == -1 && (slots == 4 || slots == 5);
+    if (canopy) stone = 0;
     if (stone && !(slots == 6 && stone == 3) && !(slots == 4 && (stone == 3 || stone == 5))) return NULL;
-    if (slots != 2 && slots != 4 && slots != 6) return NULL;
-    size_t size = sizeof geometry + (stone ? sizeof relief : 0);
+    if (slots != 2 && slots != 4 && slots != 5 && slots != 6) return NULL;
+    size_t size = sizeof geometry + (canopy ? sizeof leaves + 32 : 0) + (stone ? sizeof relief : 0);
     char *result = malloc(size);
-    if (result) snprintf(result, size, geometry, slots, stone, stone ? (slots == 6 ? 31 : 38) : 3, stone ? relief : "");
+    if (result) snprintf(result, size, geometry, slots, stone, stone ? (slots == 6 ? 31 : 38) : 3, canopy ? leaves : "", stone ? relief : "");
     return result;
 }

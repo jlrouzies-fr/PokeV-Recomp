@@ -32,7 +32,7 @@ world-space triangles from recognized opaque environment passes at
 frame N. This requires geometry shaders and vertex pipeline atomics.
 A diagnostic geometry stage passes the original vertices through and
 appends triangles to a bounded storage buffer. The buffer holds at most
-131072 triangles and stays allocated for the session.
+524288 triangles and stays allocated for the session.
 
 The log reports the number retained, the total attempted and world
 bounds after GPU completion. No mesh is written to disk. Coverage is
@@ -72,7 +72,7 @@ the camera is more than 24 units from the last successful capture.
 
 Selected buildings, doors, curbs, paving, pots, tree trunks, roots and
 nearby terrain cast ray occlusion. Experimental grass shells take over
-the terrain geometry stage and disable terrain capture while enabled. Leaf cards are excluded from mixed foliage passes. Characters can
+the terrain geometry stage and disable terrain capture while enabled. With sun tracing off, leaf cards are excluded from mixed foliage passes. Characters can
 receive it. Each snapshot contains a subset of the world, so lighting
 can change abruptly on a refresh. For a fixed snapshot, omit
 `LARECOMP_RAY_REFRESH` and set `LARECOMP_RAY_CAPTURE_FRAME` instead.
@@ -87,6 +87,37 @@ with automatic refresh. The check requires multiple published scenes,
 active AO and no truncated captures. Add `--ground` to check for terrain
 and both relief materials in a run near the starting house with stone
 relief enabled.
+
+### Experimental hybrid sun shadows
+
+On a Vulkan ray-query device set `LARECOMP_RAY_QUERY=1` and
+`LARECOMP_RAY_SUN=1`. The latter requests automatic scene refresh
+even when ray AO is off. Leave `LARECOMP_GTAO_GNORMAL` at its default.
+The matched Scarlet outdoor lighting variant supplies its own sun direction,
+inverse camera transform, normals and native visibility. Other variants
+and unsupported devices keep the native pass.
+
+The renderer traces twelve visibility rays per half-resolution sample
+over a disk. `LARECOMP_SUN_RADIUS` controls its angular slope (0.016 by
+default, range 0.001 to 0.06). `LARECOMP_SUN_STRENGTH` ranges from 0 to 1.
+The lower of native and traced visibility feeds the game's own depth-aware
+sun shadow upsampling. This can add missed shadows but cannot remove a
+native shadow or fix a shadow that is already too dark. The effect fades
+between 43 and 70 game units. This pass does not trace indirect bounces.
+
+The scene still comes from submitted draws. Nearby leaf cards on selected
+materials are approximated by a triangular grid filtered by the albedo
+alpha at each cell centroid. Only ray geometry changes. Wind animation
+can lag until the next snapshot. Characters, unrecognized materials and
+off-camera objects that the game culled rely on the native fallback.
+Rapid turns can temporarily expose missing casters.
+
+For testing, `LARECOMP_SUN_FROM=630` starts the effect at frame 630.
+`LARECOMP_SUN_DUMP=633` writes `build/sun.png` on frame 633. Red is
+combined visibility, green is native visibility and blue is ray visibility.
+The diagnostic readback stalls rendering. Test with
+`python tools/test_ray_sun.py --log path/to/test.log` after a strict
+validation run with a dump, or omit the log for an offline shader check.
 
 ## Experimental stone relief
 
