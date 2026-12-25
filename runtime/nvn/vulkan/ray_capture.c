@@ -4,8 +4,46 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Trees and pots share shaders with alpha-tested foliage. Only capture
+// known solid materials (albedo in texture slot two) on these passes.
+bool ray_mixed_pass(uint64_t hash) {
+    return hash == 0x985783b0d6337f30ull || hash == 0x730dd5d8c2c19466ull;
+}
+
+bool ray_solid_material(uint64_t albedo) {
+    switch (albedo) {
+        case 0xd0dd9aef80fda81bull:  // trunks and exposed roots
+        case 0x0b3e768de153165bull:
+        case 0x1d03a43bd8bd857aull:
+        case 0x3e8bd6d09d8fc017ull:
+        case 0x3fa45904347153f0ull:
+        case 0x51cb54a7a797cb2aull:
+        case 0x59911e9fd62f1580ull:
+        case 0x6bba64f1a08dc1e2ull:
+        case 0x94b90385dd421812ull:
+        case 0x9eef97b402f931c7ull:
+        case 0xd975d1e5d817db59ull:
+        case 0x2232bd5b0b0f1663ull:  // pots and soil
+        case 0x44ffac480fa298ecull:
+        case 0x66ce3856bae2315aull:
+        case 0xd154cc236267ed87ull:
+        case 0xc353d0212cb26563ull:
+            return true;
+        default: return false;
+    }
+}
+
 int ray_capture_slots(uint64_t hash, uint32_t outputs) {
-    if (hash == 0x5621b8bfd60c963eull && outputs == 15) return 4;
+    if (outputs == 15) {
+        if (ray_mixed_pass(hash)) return 4;
+        switch (hash) {
+            case 0x5621b8bfd60c963eull:  // walls, roofs
+            case 0xee7d179038ce407dull:  // doors, fences, lamps
+            case 0xc379d7e56be71f36ull:  // paving, curbs, steps
+            case 0x9be7c13124892d4full:  // exterior stonework
+                return 4;
+        }
+    }
     if (hash == 0x8417f840e720289cull && outputs == 63) return 6;
     return 0;
 }
@@ -56,6 +94,8 @@ static const char geometry[] =
     "invariant gl_Position;\n"
     "void recordTriangle(){\n"
     "  if(enabledIn[0]==0u) return;\n"
+    "  vec3 z=vec3(gl_in[0].gl_Position.w,gl_in[1].gl_Position.w,gl_in[2].gl_Position.w);\n"
+    "  if(all(greaterThan(z,vec3(42))) || all(lessThan(z,vec3(-4)))) return;\n"
     "  vec3 p[3];\n"
     "  for(int i=0;i<3;i++){\n"
     "    p[i]=world[i].xyz/world[i].w;\n"

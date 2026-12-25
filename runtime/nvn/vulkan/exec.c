@@ -2325,6 +2325,7 @@ typedef struct {
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+    bool capture_mixed;   // only allow known opaque materials on mixed passes
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     uint64_t shell_hash;     // only for opt-in surface shells, before prepared code is released
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
@@ -2666,7 +2667,10 @@ static bool translate_program_now(Prog *p) {
     if ((terrain || body || capture) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230) {
         uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
         if (terrain || body) p->shell_hash = hash;
-        if (capture) p->capture_slots = ray_capture_slots(hash, p->vi->out_mask);
+        if (capture && !strstr(p->fi->msl, "discard")) {
+            p->capture_slots = ray_capture_slots(hash, p->vi->out_mask);
+            p->capture_mixed = ray_mixed_pass(hash);
+        }
     }
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
     sess_put_masked(p);
@@ -9109,8 +9113,14 @@ static void draw_(CmdRec *r, bool indexed) {
     PROF_T0();
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
     float capture_row[4] = {1, 1, 0, 0};
-    if (pr->capture_slots && st.rt.ncolor >= 4 && vk_ray_capture_due(vk_frame_counter() + 1))
-        capture_row[2] = 1;
+    if (pr->capture_slots && st.rt.ncolor >= 4 && vk_ray_capture_due(vk_frame_counter() + 1)) {
+        if (!pr->capture_mixed) capture_row[2] = 1;
+        else if (pr->fi->ntex > 2) {
+            NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[2]);
+            const TexBackend *b = tex ? tex->backend : NULL;
+            if (b && ray_solid_material(b->data_hash)) capture_row[2] = 1;
+        }
+    }
     const float *vertex_row = coat ? coat_row : pr->capture_slots ? capture_row : NULL;
     VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, vertex_row, NULL, 0, 0, 0, NULL, dyn, &ndyn);
     uint32_t nv_dyn = ndyn;  // (the vertex set's share of the offsets: objmv_capture and planar_capture swap that set)

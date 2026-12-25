@@ -1,4 +1,5 @@
 """Compile the Vulkan visibility pass with and without the ray query path."""
+import argparse
 import ast
 from pathlib import Path
 import re
@@ -30,3 +31,20 @@ with tempfile.TemporaryDirectory() as temp:
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
         assert (b"SPV_KHR_ray_query" in spv.read_bytes()) == bool(index)
 print("Raster and ray AO shaders validated")
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--log", type=Path, help="check a Vulkan validation run with an outdoor camera turn")
+args = parser.parse_args()
+if args.log:
+    log = args.log.read_text(encoding="utf-8", errors="replace")
+    if "[vk] validation enabled (stop on error)" not in log or "[vk] validation run: ending" not in log:
+        raise SystemExit("Expected a complete strict Vulkan validation run")
+    if "VUID-" in log or "[ray] scene build failed" in log or "[ray] world AO active" not in log:
+        raise SystemExit("Ray AO inactive or validation failure")
+    frames = list(map(int, re.findall(r"\[ray\] scene ready from frame (\d+)", log)))
+    counts = re.findall(r"\[ray\] captured (\d+)/(\d+) triangles", log)
+    if len(frames) < 2 or any(b <= a for a, b in zip(frames, frames[1:])):
+        raise SystemExit("Expected multiple completed scene builds in order")
+    if len(counts) < len(frames) or any(int(a) <= 0 or a != b for a, b in counts):
+        raise SystemExit("Missing or truncated triangle capture")
+    print(f"Verified {len(frames)} published ray scenes")

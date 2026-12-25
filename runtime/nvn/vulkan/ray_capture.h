@@ -1,8 +1,11 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 
 // Capture only opaque, verified triangle passes. Both stages remain original
 // if their varying layout or camera buffer changes.
+bool ray_mixed_pass(uint64_t hash);
+bool ray_solid_material(uint64_t albedo);
 int ray_capture_slots(uint64_t hash, uint32_t outputs);
 char *ray_capture_vertex(const char *source, int slots);
 char *ray_capture_geometry(int slots);

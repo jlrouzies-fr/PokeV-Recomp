@@ -47,6 +47,13 @@ int main(void) {
     assert(ray_capture_slots(0x5621b8bfd60c963eull,15)==4);
     assert(ray_capture_slots(0x5621b8bfd60c963eull,63)==0);
     assert(ray_capture_slots(0x8417f840e720289cull,63)==6);
+    assert(ray_capture_slots(0xc379d7e56be71f36ull,15)==4);
+    assert(ray_capture_slots(0xc379d7e56be71f36ull,63)==0);
+    assert(ray_mixed_pass(0x985783b0d6337f30ull));
+    assert(!ray_mixed_pass(0x5621b8bfd60c963eull));
+    assert(ray_solid_material(0x1d03a43bd8bd857aull));
+    assert(!ray_solid_material(0));
+    assert(!ray_solid_material(0xcf607a223af291ddull));
     assert(!ray_capture_vertex(vert,6));
     assert(!ray_capture_vertex(NULL,4));
     assert(!ray_capture_geometry(7));

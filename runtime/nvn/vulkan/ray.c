@@ -402,7 +402,10 @@ void vk_ray_capture_present(uint64_t frame) {
     }
     if (done < captured_seq) return;
     captured_seq = 0;
-    if (vmaInvalidateAllocation(g_vk.vma, capture.allocation, 0, VK_WHOLE_SIZE) != VK_SUCCESS) return;
+    // Automatic refresh only needs the counter. Reading megabytes of
+    // write-combined vertex memory back on every turn can block the CPU.
+    VkDeviceSize read_size = refresh ? HEADER_BYTES : VK_WHOLE_SIZE;
+    if (vmaInvalidateAllocation(g_vk.vma, capture.allocation, 0, read_size) != VK_SUCCESS) return;
     uint32_t count = *(uint32_t *)capture.mapped;
     uint32_t kept = count < CAPACITY ? count : CAPACITY;
     if (!kept) {
@@ -410,15 +413,19 @@ void vk_ray_capture_present(uint64_t frame) {
         LOG("[ray] no captured triangles\n");
         return;
     }
-    float *pos = (float *)capture.mapped + 4;
-    float low[3] = {1e5f,1e5f,1e5f}, high[3] = {-1e5f,-1e5f,-1e5f};
-    for (uint32_t i = 0; i < kept * 3; i++)
-        for (int j = 0; j < 3; j++) {
-            float x = pos[i * 4 + j];
-            if (x < low[j]) low[j] = x;
-            if (x > high[j]) high[j] = x;
-        }
-    LOG("[ray] captured %u/%u triangles bounds (%.3f %.3f %.3f) to (%.3f %.3f %.3f)\n",
-        kept, count, low[0], low[1], low[2], high[0], high[1], high[2]);
+    if (refresh) {
+        LOG("[ray] captured %u/%u triangles\n", kept, count);
+    } else {
+        float *pos = (float *)capture.mapped + 4;
+        float low[3] = {1e5f,1e5f,1e5f}, high[3] = {-1e5f,-1e5f,-1e5f};
+        for (uint32_t i = 0; i < kept * 3; i++)
+            for (int j = 0; j < 3; j++) {
+                float x = pos[i * 4 + j];
+                if (x < low[j]) low[j] = x;
+                if (x > high[j]) high[j] = x;
+            }
+        LOG("[ray] captured %u/%u triangles bounds (%.3f %.3f %.3f) to (%.3f %.3f %.3f)\n",
+            kept, count, low[0], low[1], low[2], high[0], high[1], high[2]);
+    }
     if (ray_ao && !ray_build_world(kept)) LOG("[ray] scene build failed\n");
 }

@@ -28,7 +28,7 @@ Vulkan API usage, install the Khronos validation layer and set
 ## One-frame triangle capture
 
 With the probe enabled, set `LARECOMP_RAY_CAPTURE_FRAME=N` to collect
-world-space triangles from two recognized opaque environment passes at
+world-space triangles from recognized opaque environment passes at
 frame N. This requires geometry shaders and vertex pipeline atomics.
 A diagnostic geometry stage passes the original vertices through and
 appends triangles to a bounded storage buffer. The buffer holds at most
@@ -70,7 +70,8 @@ The minimum interval is 24 frames. A stationary camera refreshes after
 240 frames to pick up streamed objects. The pass falls back to GTAO when
 the camera is more than 24 units from the last successful capture.
 
-Only selected environment geometry casts ray occlusion. Characters can
+Selected buildings, doors, curbs, paving, pots, tree trunks and roots
+cast ray occlusion. Leaf cards are excluded from mixed foliage passes. Characters can
 receive it. Each snapshot contains a subset of the world, so lighting
 can change abruptly on a refresh. For a fixed snapshot, omit
 `LARECOMP_RAY_REFRESH` and set `LARECOMP_RAY_CAPTURE_FRAME` instead.
@@ -78,3 +79,8 @@ Leave the variables unset for regular
 play. Set `LARECOMP_GTAO_DEBUG=4` to inspect filtered ray visibility once
 the structure is ready. Run `python tools/test_ray_ao.py` to validate the
 raster and ray shader variants without running the game.
+
+To check a camera-turn test, run `python tools/test_ray_ao.py --log
+path/to/stderr.log` on the log from a complete strict validation run
+with automatic refresh. The check requires multiple published scenes,
+active AO and no truncated captures.
