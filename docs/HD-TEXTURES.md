@@ -189,3 +189,24 @@ game units. The pattern is fixed to the model UVs. These layers can
 show aliasing, especially at seams. They use the existing material
 lighting and do not extend the shadow caster. Run
 `python tools/test_grass.py` to check both shell effects.
+
+### Blending a raised path into terrain
+
+Use the surrounding terrain layer as a common base when a separate path
+mesh has a visible outline. Inspect the material bindings first. The
+following command requires NumPy, Pillow and SciPy. Its path input uses
+alpha as linear height. The normal maps store tangent X and Y in RG.
+
+    python tools/za/ground_blend.py path-rgba.png path-normal.png terrain.png terrain-normal.png output --threshold 0.20 --feather 27 --floor 0.08
+
+The threshold selects raised islands. The feather extends outward in
+texels and blends their surrounding detail into the base. Floor is the
+original height bias to remove. The resulting alpha reaches zero away
+from the islands. Inspect coverage.png before installing the paired
+path and ground maps. Use --offset R G B only after comparing both
+sides of a boundary under the same lighting. Each value is in 8-bit units.
+
+This matches material appearance across meshes. It cannot synchronize
+different UV projections or conceal gaps in geometry. For repeating
+textures keep raised islands away from tile edges. Do not repurpose
+opacity or packed material channels as height.
