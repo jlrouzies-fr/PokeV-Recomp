@@ -2088,6 +2088,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     extern void vk_texdump_process(void);
     vk_texdump_process();
     black_probe(b, t, frame);
+    if (vk_ray_capture_frame) vk_ray_capture_present(frame);
     // the frame's work goes to the GPU now, in a submission of its own: it starts while we wait for the window's image.
     // Its GPU time is counted, and the window image's submission's from after its wait (exec.c gpu_timer_add)
     renderer_submit();
@@ -2505,6 +2506,7 @@ void ui_window_init(void) {
     vk_exec_init();
     vk_shaders_init();
     if (g_vk.ray_query) g_vk.ray_query = vk_ray_probe();
+    if (g_vk.ray_query && g_vk.gs) vk_ray_capture_init();
 }
 
 SDL_Window *ui_window(void) { return window; }

@@ -206,3 +206,70 @@ done:
     return ok;
 #undef TRY
 }
+
+#include "record.h"
+#include <stdlib.h>
+
+// Single diagnostic frame. Keep the descriptor valid for the lifetime of the
+// renderer, including when a previously seen program is replayed.
+uint64_t vk_ray_capture_frame;
+static RayBuffer capture;
+static uint64_t captured_seq;
+static bool reported;
+enum { CAPACITY = 131072, HEADER_BYTES = 16, TRI_BYTES = 48 };
+
+void vk_ray_capture_init(void) {
+    const char *opt = ENV("LARECOMP_RAY_CAPTURE_FRAME");
+    if (!opt || !*opt) return;
+    long long frame = strtoll(opt, NULL, 10);
+    if (frame <= 0) return;
+    VkPhysicalDeviceFeatures f;
+    vkGetPhysicalDeviceFeatures(g_vk.phys, &f);
+    if (!f.vertexPipelineStoresAndAtomics) return;
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                               VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    if (!ray_buffer(&capture, HEADER_BYTES + CAPACITY * TRI_BYTES, usage, true)) goto fail;
+    uint32_t header[4] = {0, CAPACITY, 0, 0};
+    memcpy(capture.mapped, header, sizeof header);
+    if (vmaFlushAllocation(g_vk.vma, capture.allocation, 0, HEADER_BYTES) != VK_SUCCESS) goto fail;
+    vk_ray_capture_frame = (uint64_t)frame;
+    LOG("[ray] geometry capture scheduled at frame %lld\n", frame);
+    return;
+fail:
+    ray_free(&capture);
+    capture = (RayBuffer){0};
+    LOG("[ray] could not allocate triangle capture\n");
+}
+
+VkDescriptorBufferInfo vk_ray_capture_info(void) {
+    return (VkDescriptorBufferInfo){capture.buffer, 0, HEADER_BYTES + CAPACITY * TRI_BYTES};
+}
+
+void vk_ray_capture_present(uint64_t frame) {
+    if (reported || frame < vk_ray_capture_frame) return;
+    if (!captured_seq) {
+        VkMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT, .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &b};
+        rec_CmdPipelineBarrier2(vk_cmd(), &di);
+        captured_seq = vk_pending_seq();
+        return;
+    }
+    if (vk_completed_seq() < captured_seq) return;
+    reported = true;
+    if (vmaInvalidateAllocation(g_vk.vma, capture.allocation, 0, VK_WHOLE_SIZE) != VK_SUCCESS) return;
+    uint32_t count = *(uint32_t *)capture.mapped;
+    uint32_t kept = count < CAPACITY ? count : CAPACITY;
+    if (!kept) { LOG("[ray] no captured triangles\n"); return; }
+    float *pos = (float *)capture.mapped + 4;
+    float low[3] = {1e5f,1e5f,1e5f}, high[3] = {-1e5f,-1e5f,-1e5f};
+    for (uint32_t i = 0; i < kept * 3; i++)
+        for (int j = 0; j < 3; j++) {
+            float x = pos[i * 4 + j];
+            if (x < low[j]) low[j] = x;
+            if (x > high[j]) high[j] = x;
+        }
+    LOG("[ray] captured %u/%u triangles bounds (%.3f %.3f %.3f) to (%.3f %.3f %.3f)\n",
+        kept, count, low[0], low[1], low[2], high[0], high[1], high[2]);
+}

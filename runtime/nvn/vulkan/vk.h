@@ -119,6 +119,10 @@ static inline void vkc_CmdSetPrimitiveRestartEnable(VkCommandBuffer cb, VkBool32
 #include "../maxwell/shader.h"
 
 bool vk_ray_probe(void);
+void vk_ray_capture_init(void);
+void vk_ray_capture_present(uint64_t frame);
+VkDescriptorBufferInfo vk_ray_capture_info(void);
+extern uint64_t vk_ray_capture_frame;
 void vk_device_fault_report(void);
 void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);  // (the thread that records cb: the recorder)
 bool vk_checkpoints_on(void);

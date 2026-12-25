@@ -25,6 +25,7 @@
 #include "layer_gs.h"
 #include "grass.h"
 #include "fur.h"
+#include "ray_capture.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -2323,6 +2324,7 @@ typedef struct {
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+    int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     uint64_t shell_hash;     // only for opt-in surface shells, before prepared code is released
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
     VkBindingInfo binds[MAX_BIND];
@@ -2478,6 +2480,24 @@ static void compile_program(void *arg) {
             LOG("[shell] shader compilation failed, keeping original surface\n");
         } else LOG("[%s] shells enabled on %016llx\n", coat ? "fur" : "grass", (unsigned long long)p->shell_hash);
     }
+    if (p->capture_slots) {
+        char *vs = ray_capture_vertex(p->vi->msl, p->capture_slots);
+        char *gs = ray_capture_geometry(p->capture_slots);
+        if (vs && gs) {
+            sv = vk_glsl_to_spirv(vs, STAGE_VERTEX, "capture vs", &nv);
+            if (sv) p->gs = vk_compile_glsl(gs, STAGE_GEOMETRY, "capture gs");
+        }
+        free(vs);
+        free(gs);
+        if (p->gs) {
+            sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
+            LOG("[ray] capture shader ready (%d varyings)\n", p->capture_slots);
+        } else {
+            free(sv);
+            sv = NULL;
+            p->capture_slots = 0;
+        }
+    }
     if (!sv) {
         sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
         if (sv) sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
@@ -2486,13 +2506,19 @@ static void compile_program(void *arg) {
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
     p->nbinds += vk_reflect(sf, nf, p->binds + p->nbinds, MAX_BIND - p->nbinds);
+    if (p->capture_slots) {
+        if (p->nbinds >= MAX_BIND) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
+        p->binds[p->nbinds++] = (VkBindingInfo){0, 23, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    }
     p->vs = vk_module(sv, nv);
     p->fs = vk_module(sf, nf);
     if (spirv_strip_early_tests(sf, &nf)) p->fs_late = vk_module(sf, nf);
     free(sv);
     free(sf);
     mark_dynamic(p);
-    p->layout = make_layout(p, 2, VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT);
+    VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT;
+    if (p->capture_slots) stages |= VK_SHADER_STAGE_GEOMETRY_BIT;
+    p->layout = make_layout(p, 2, stages, VK_SHADER_STAGE_FRAGMENT_BIT);
     atomic_fetch_add(&stat_compiles, 1);
     if (!p->vs || !p->fs) LOG("[shader] vs/fs %llx %llx: shader module creation failed\n", (unsigned long long)p->code[0], (unsigned long long)p->code[1]);
     atomic_fetch_add(&builds_done, 1);
@@ -2635,8 +2661,12 @@ static bool translate_program_now(Prog *p) {
     const char *fur = ENV("LARECOMP_FUR_SHELLS");
     bool terrain = grass && atoi(grass) && p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;");
     bool body = fur && atoi(fur) && p->vi->out_mask == 13 && p->fi->ntex >= 5;
-    if ((terrain || body) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230)
-        p->shell_hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
+    bool capture = vk_ray_capture_frame && (p->vi->out_mask == 15 || p->vi->out_mask == 63);
+    if ((terrain || body || capture) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230) {
+        uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
+        if (terrain || body) p->shell_hash = hash;
+        if (capture) p->capture_slots = ray_capture_slots(hash, p->vi->out_mask);
+    }
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
     sess_put_masked(p);
     return true;
@@ -7274,7 +7304,9 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
             w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
-            if (b->binding == GFAST_BUFFER_INDEX || (b->binding == XFB_BUFFER_INDEX && xm_draw) || !(sw_cb || sw_rt_lock) ||
+            if (p->capture_slots && b->binding == 23 && !set) {
+                bi[n] = vk_ray_capture_info();
+            } else if (b->binding == GFAST_BUFFER_INDEX || (b->binding == XFB_BUFFER_INDEX && xm_draw) || !(sw_cb || sw_rt_lock) ||
                 !gmem_info_quick(&bi[n])) {
                 SWL_AT(6205);
                 bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info()
@@ -9075,7 +9107,11 @@ static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_dyn += SDL_GetTicksNS() - prof_td_;
     PROF_T0();
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
-    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, coat ? coat_row : NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
+    float capture_row[4] = {1, 1, 0, 0};
+    if (pr->capture_slots && st.rt.ncolor >= 4 && vk_frame_counter() + 1 == vk_ray_capture_frame)
+        capture_row[2] = 1;
+    const float *vertex_row = coat ? coat_row : pr->capture_slots ? capture_row : NULL;
+    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, vertex_row, NULL, 0, 0, 0, NULL, dyn, &ndyn);
     uint32_t nv_dyn = ndyn;  // (the vertex set's share of the offsets: objmv_capture and planar_capture swap that set)
     PROF_ADD(prof_sets);
     VkDescriptorImageInfo fii[64];

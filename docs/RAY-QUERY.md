@@ -24,3 +24,21 @@ to compile and validate the compute shader for Vulkan 1.2 and 1.3.
 Pass `--log path/to/stderr.log` to check a captured run. To also check
 Vulkan API usage, install the Khronos validation layer and set
 `LARECOMP_VK_VALIDATION_STOP=1` before launch.
+
+## One-frame triangle capture
+
+With the probe enabled, set `LARECOMP_RAY_CAPTURE_FRAME=N` to collect
+world-space triangles from two recognized opaque environment passes at
+frame N. This requires geometry shaders and vertex pipeline atomics.
+A diagnostic geometry stage passes the original vertices through and
+appends triangles to a bounded storage buffer. The buffer holds at most
+131072 triangles and stays allocated for the session.
+
+The log reports the number retained, the total attempted and world
+bounds after GPU completion. No mesh is written to disk. Coverage is
+partial and can include repeated draws. The capture reconstructs world
+positions from clip coordinates, so check precision before using it
+for close contact shadows. It does not feed a lighting pass yet.
+
+Run `python tools/test_ray_capture.py` to exercise the selection rules
+and compile and validate the generated stages with synthetic inputs.
