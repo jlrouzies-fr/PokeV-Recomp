@@ -86,3 +86,26 @@ backlit ears. Distant subjects receive little or no diffusion.
     python tools/test_sss.py
     python tools/test_sss.py --log path/to/test.log --strength 90
     python tools/test_sss.py --log path/to/mask.log --strength 90 --debug
+
+### Thickness-based skin transmission
+
+With skin diffusion enabled, set `LARECOMP_TRANSMISSION` between 0 (the
+default) and 100. The shader estimates thickness from opposing depth
+samples along six screen-space axes. When available, smooth G-buffer normals supply local curvature
+to pick up small rounded features. Red light travels farther than green
+and blue. This uses nearby surface lighting as a proxy for incident light.
+It cannot measure hidden geometry or trace a ray through the back of an
+ear. Overlap, depth discontinuities and very small subjects can affect
+the estimate. The extra sampling cost scales with visible skin coverage.
+
+For a matched comparison, set `LARECOMP_SSS_COMPARE` to a comma-separated
+list of frame numbers, such as `1580,2290`. Keep transmission positive
+and the debug mask off. The renderer evaluates the same HDR inputs twice,
+first with diffusion alone, then with transmission added. The two
+`build/skin_NNNNN_before.png` and `build/skin_NNNNN_after.png` views
+use one fixed display curve. Sky, transparency, temporal filtering, final
+grading and HUD come later. Set `LARECOMP_SHOT_AT` to the same list to
+also save the regular gameplay image. Comparison mode uses two extra
+RGBA8 buffers and synchronous readbacks on the selected frames.
+
+    python tools/test_sss.py --log path/to/test.log --strength 90 --transmission 100 --pair 2290

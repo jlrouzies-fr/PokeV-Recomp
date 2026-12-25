@@ -10471,7 +10471,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[18];  // 17: signed skin diffusion correction
+    static TexBackend img[20];  // 17: signed skin correction, 18/19: optional comparison
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
@@ -11383,7 +11383,7 @@ static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> over
     int l = env >= 0 ? env : g_settings.ssgi;
     return l < 0 ? 0 : l > 3 ? 3 : l;
 }
-static VkImageView sss_stencil;
+static VkImageView sss_stencil, sss_normals;
 static int sss_strength(void) {
     static int value = -1;
     if (value < 0) {
@@ -11518,11 +11518,6 @@ static void gtao_before_lighting(Prog *pr) {
                 if (v) water_probe = v, best = e->tex->width;            }
         }
     }
-    if (!gtao_on()) { gtao.ao = VK_NULL_HANDLE; return; }
-    vk_end_pass();
-    VkCommandBuffer cb = vk_cmd();
-    TexBackend *raw = post_image(7, aw, ah), *filt = post_image(8, aw, ah);
-    post_pc_big = pc;
     // (Scarlet / Violet: the G-buffer's normals - the lighting's texture 1, RGBA8 at the depth's size, read where the
     // depth is its texture 2 - for gtao_gn.frag: the depth's normals are flat per triangle, and a close character's arm
     // got dark lines along its facets. LARECOMP_GTAO_GNORMAL=0: the depth's, as before)
@@ -11537,6 +11532,12 @@ static void gtao_before_lighting(Prog *pr) {
         if (nl++ < 2) LOG("[gtao] G-buffer normals: texture 1 format %#x %ux%u -> %s\n", ne ? ne->tex->format : 0, ne ? ne->tex->width : 0,
                           ne ? ne->tex->height : 0, nv ? "used" : "not used (the depth's)");
     }
+    sss_normals = nv;
+    if (!gtao_on()) { gtao.ao = VK_NULL_HANDLE; return; }
+    vk_end_pass();
+    VkCommandBuffer cb = vk_cmd();
+    TexBackend *raw = post_image(7, aw, ah), *filt = post_image(8, aw, ah);
+    post_pc_big = pc;
     VkImageView in[2] = {dv, nv ? nv : dv};
     uint64_t scene = nv && g_vk.ray_query ? vk_ray_scene_address(pc) : 0;
     if (scene) {
@@ -11574,6 +11575,33 @@ static void gtao_mark(NvnTexture *target) {
 
 // (begin_pass, outside any pass) the lighting pass has ended: the lit image times the AO
 static void ssgi_apply(TexBackend *tb);
+// Two display-referred views of one immutable scene. Read them back only
+// at present, after the lighting command buffer has completed recording.
+static TexBackend *skin_pair[2];
+static uint64_t skin_pair_frame;
+void vk_save_skin_pair(uint64_t frame) {
+    if (!skin_pair[0] || frame != skin_pair_frame) return;
+    for (int i = 0; i < 2; i++) {
+        char path[128];
+        snprintf(path, sizeof path, "build/skin_%05llu_%s.png", (unsigned long long)frame, i ? "after" : "before");
+        renderer_save_texture_tex(skin_pair[i], path);
+        skin_pair[i] = NULL;
+    }
+    LOG("[sss] captured paired lighting views at %llu\n", (unsigned long long)frame);
+}
+
+static bool skin_compare_at(uint64_t frame) {
+    const char *s = ENV("LARECOMP_SSS_COMPARE");
+    while (s && *s) {
+        char *end;
+        unsigned long long at = strtoull(s, &end, 10);
+        if (end == s) break;
+        if (at == frame) return true;
+        s = *end == ',' ? end + 1 : NULL;
+    }
+    return false;
+}
+
 // Diffuse after AO and indirect lighting, before transparency, temporal reconstruction and HUD.
 // Keep the original HDR target intact outside the mask by adding a signed correction.
 static void sss_apply(TexBackend *tb) {
@@ -11584,19 +11612,35 @@ static void sss_apply(TexBackend *tb) {
     memcpy(pc, gtao.pc, sizeof(pc));
     pc[20] = .01f * sss_strength();
     pc[21] = gtao_env("LARECOMP_SSS_DEBUG", 0) > 0;
+    float transmission = fminf(1, fmaxf(0, gtao_env("LARECOMP_TRANSMISSION", 0) * .01f));
+    pc[23] = transmission;
     TexBackend *tmp = post_image_f(17, tb->width, tb->height, VK_FORMAT_R16G16B16A16_SFLOAT);
     VkCommandBuffer cb = vk_cmd();
-    VkImageView in[] = {gtao.depth, sss_stencil, ssgi.albedo, lit};
+    VkImageView in[] = {gtao.depth, sss_stencil, ssgi.albedo, lit, sss_normals ? sss_normals : ssgi.albedo};
+    pc[31] = sss_normals != VK_NULL_HANDLE;
     int nearest = post_nearest_count;
     post_nearest_count = 2;
     post_pc_big = pc;
-    post_pass(cb, "sss.frag", in, 4, tmp, NULL, false);
     VkImageView delta = post_view(tmp);
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t frame = renderer_exec_frame();
+    bool pair = transmission > 0 && !pc[21] && skin_compare_at(frame);
+    for (int i = pair ? 0 : 1; i < 2; i++) {
+        pc[23] = i ? transmission : 0;
+        post_pass(cb, "sss.frag", in, 5, tmp, NULL, false);
+        if (pair) {
+            VkImageView view[] = {lit, delta};
+            skin_pair[i] = post_image(18 + i, tb->width, tb->height);
+            post_pass(cb, "sss_view.frag", view, 2, skin_pair[i], NULL, false);
+            skin_pair_frame = frame;
+        }
+    }
     post_pass_ex(cb, "sss_add.frag", &delta, 1, tb, NULL, false, NULL, pc[21] ? 0 : 4);
     post_pc_big = NULL;
     post_nearest_count = nearest;
     static int logged;
-    if (!logged) LOG("[sss] HDR diffusion %ux%u strength %.2f debug %.0f\n", tb->width, tb->height, pc[20], pc[21]);
+    if (!logged) LOG("[sss] HDR diffusion %ux%u strength %.2f debug %.0f transmission %.2f\n",
+        tb->width, tb->height, pc[20], pc[21], transmission);
     logged = 1;
 }
 
