@@ -195,6 +195,13 @@ show aliasing, especially at seams. They use the existing material
 lighting and do not extend the shadow caster. Run
 `python tools/test_grass.py` to check both shell effects.
 
+With shells enabled, `LARECOMP_COAT_FINISH=1` adds directional fiber
+shading to Sprigatito's coat and Quaxly's down. Quaxly's blue and
+yellow regions get separate smooth highlights. This is a stylized
+albedo adjustment using the animated UVs, surface orientation and view
+angle. It fades between 2.5 and 5 game units. The option defaults off.
+It keeps the existing geometry, shell count and eye shader unchanged.
+
 ### Blending a raised path into terrain
 
 Use the surrounding terrain layer as a common base when a separate path

@@ -8874,7 +8874,13 @@ static void draw_(CmdRec *r, bool indexed) {
         const TexBackend *b = tex ? tex->backend : NULL;
         if (b) {
             shell_row[2] = fur_length(b->data_hash);
-            shell_row[3] = (float)starter_material(b->data_hash);
+            static int finish = -1;
+            if (finish < 0) {
+                const char *opt = ENV("LARECOMP_COAT_FINISH");
+                finish = opt && atoi(opt) > 0;
+            }
+            int part = starter_material(b->data_hash);
+            shell_row[3] = (float)(part + (finish && part >= 1 && part <= 4 ? 8 : 0));
         }
     }
     bool lawn = pr->shell_hash && pr->gs && !coat;
