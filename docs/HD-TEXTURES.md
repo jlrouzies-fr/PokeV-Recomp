@@ -142,3 +142,24 @@ original texture in use. Cube maps, multisampled images, PNG arrays and
 single-layer patches inside an array are unsupported. The regular PNG
 dump is for single images. Look for `[tex] HD array` in the log to see
 the replacement dimensions and number of layers.
+
+## Experimental grass geometry
+
+Set `LARECOMP_GRASS_SHELLS=1` before launch to try raised grass near the
+camera on supported Vulkan devices. It defaults to off. This works with
+the original terrain or a replacement array. Look for `[grass] shells
+enabled` in the log to confirm that the renderer compiled the extra
+geometry stage for a known terrain shader.
+
+The geometry stage draws successive copies of nearby terrain triangles
+above the original ground. A world-space pattern cuts each layer into
+tapered tufts, fading out between 7 and 16 game units. This adds depth
+to the main view only. Collision and shadow maps stay unchanged. The
+mask uses the green component of the surface color, so texture packs
+can change the coverage. Fine details can shimmer in motion and extra
+overdraw can be expensive at high resolution. Unset the variable to
+return to the original terrain pass.
+
+Run `python tools/test_grass.py` to check the shader selection guards.
+Install glslc and spirv-val to also compile and validate the generated
+stages against synthetic inputs.

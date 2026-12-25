@@ -23,6 +23,7 @@
 #include "record.h"
 #include "gpu_trace.h"
 #include "layer_gs.h"
+#include "grass.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -2321,6 +2322,7 @@ typedef struct {
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
+    uint64_t grass_hash;     // only for opt-in terrain shells, before prepared code is released
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
     VkBindingInfo binds[MAX_BIND];
     int nbinds;
@@ -2440,6 +2442,8 @@ static bool spirv_strip_early_tests(uint32_t *w, size_t *nwords) {
     return false;
 }
 
+static uint64_t hmix(uint64_t h, const void *p, size_t n);
+
 static void compile_program(void *arg) {
     Prog *p = arg;
     uint64_t t0 = SDL_GetTicksNS();
@@ -2457,9 +2461,25 @@ static void compile_program(void *arg) {
                          p->gs ? "through a geometry shader" : lvs ? "layer 0 only" : "not drawn");
         if (!lvs) { atomic_store(&p->state, 2); build_end(bs); return; }
     }
-    uint32_t *sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
+    uint32_t *sv = NULL, *sf = NULL;
+    char *gv = NULL, *gf = NULL;
+    if (p->grass_hash && grass_sources(p->grass_hash, p->vi->out_mask, p->vi->msl, p->fi->msl, &gv, &gf)) {
+        sv = vk_glsl_to_spirv(gv, STAGE_VERTEX, "grass vs", &nv);
+        if (sv) sf = vk_glsl_to_spirv(gf, STAGE_FRAGMENT, "grass fs", &nf);
+        if (sf) p->gs = vk_compile_glsl(grass_geometry(), STAGE_GEOMETRY, "grass gs");
+        free(gv);
+        free(gf);
+        if (!p->gs) {
+            free(sv); free(sf);
+            sv = sf = NULL;
+            LOG("[grass] shader compilation failed, keeping original terrain\n");
+        } else LOG("[grass] shells enabled on %016llx\n", (unsigned long long)p->grass_hash);
+    }
+    if (!sv) {
+        sv = vk_glsl_to_spirv(lvs ? lvs : p->vi->msl, STAGE_VERTEX, "vs", &nv);
+        if (sv) sf = vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf);
+    }
     free(lvs);
-    uint32_t *sf = sv ? vk_glsl_to_spirv(p->fi->msl, STAGE_FRAGMENT, "fs", &nf) : NULL;
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); build_end(bs); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
     p->nbinds += vk_reflect(sf, nf, p->binds + p->nbinds, MAX_BIND - p->nbinds);
@@ -2608,6 +2628,10 @@ static bool translate_program_now(Prog *p) {
         atomic_store(&p->state, 2);
         return false;
     }
+    const char *grass = ENV("LARECOMP_GRASS_SHELLS");
+    if (grass && atoi(grass) && g_vk.gs && !p->vi->writes_layer && p->code[1] && p->cmax[1] >= 0x230 &&
+        p->vi->out_mask == 3 && strstr(p->fi->msl, "uniform sampler2DArray t4;"))
+        p->grass_hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
     sess_put_masked(p);
     return true;
@@ -8778,7 +8802,8 @@ static void draw_(CmdRec *r, bool indexed) {
     alias_draw_check();
     resolve_feedback(pr);
     snap_reason = "draw-depthwrite";
-    if (st.rt.depth && ((st.ds[0] && st.ds[1]) || draw_writes_stencil())) snapshots_invalidate(st.rt.depth);
+    bool grass_depth = pr->grass_hash && pr->gs && st.ds[0] && compare_fn(st.ds[2]) == VK_COMPARE_OP_EQUAL;
+    if (st.rt.depth && (grass_depth || (st.ds[0] && st.ds[1]) || draw_writes_stencil())) snapshots_invalidate(st.rt.depth);
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
@@ -8831,6 +8856,13 @@ static void draw_(CmdRec *r, bool indexed) {
     uint8_t restart = g_vkc.no_eds2 && st.prim_restart && native && (mode == 3 || mode == 5);  // (as SS_PRE below)
     FixedState fx;
     fixed_state(&fx, vkey.flip_x, vkey.flip_y, native, topo);
+    // The depth pre-pass contains the original terrain only. Allow the raised
+    // grass samples in front of it and keep their depth for later lighting.
+    if (grass_depth && fx.dt) {
+        fx.dop = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        fx.dw = 1;
+        fx.equal_tol = 0;
+    }
     bool memo_on = key_memo_on() && !g_vkc.no_eds1;  // (no extended dynamic state: the whole fixed state is in the key)
     struct PipeMemo *pms = memo_on ? __atomic_load_n(&pr->pmemo, __ATOMIC_ACQUIRE) : NULL;
     if (memo_on && !pms) {  // (one per context: the shadow workers' parts draw with the same programs at once)
