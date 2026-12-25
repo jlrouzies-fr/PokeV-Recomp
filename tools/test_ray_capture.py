@@ -15,7 +15,8 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run([exe], cwd=folder, check=True)
     for shader in ("test.vert", "four.geom", "six.geom", "paving.geom", "wall.geom", "ground.vert", "ground.geom", "path.geom", "branch.geom", "canopy.geom",
                    "world.vert", "world_ground.vert", "world_sparse.geom", "world_grass.geom",
-                   "world_cascade.geom", "world_canopy.geom"):
+                   "world_cascade.geom", "world_canopy.geom",
+                   "world_stone.geom", "world_water.geom", "world_blades.geom", "world_local.frag"):
         subprocess.run(["glslc", "--target-env=vulkan1.2", shader, "-o", "test.spv"],
                        cwd=folder, check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2", "test.spv"], cwd=folder, check=True)

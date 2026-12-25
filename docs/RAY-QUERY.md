@@ -151,3 +151,68 @@ Each nearby path triangle is subdivided into 225 triangles. The geometry
 shader applies the material UV transform and fades height according to
 the sand blend. Collision, shadow casters and ray geometry remain at
 their original positions. Subdivision can be expensive on large paths.
+
+## Live world lighting for Scarlet
+
+This experimental path is off by default. Launch the Vulkan renderer with
+`LARECOMP_RAY_QUERY=1` and `LARECOMP_RAY_WORLD=1`. The ray-query probe must
+pass and geometry shaders must be available. Keep geometry shell and
+stone relief options off. The live capture stage uses that geometry slot.
+The game, texture packs and saves are external.
+
+On the tested outdoor renderer the mesh capture runs after skinning and
+wind deformation. It covers the five-output material draws with compatible
+camera buffers and up to eight vec4 varyings. It also collects the two
+sun cascade submissions to include casters outside the camera frustum.
+Those draws emit no raster primitives in world mode. The half-size guest
+cascade resolve is bypassed. The lighting pass reads a new t7 visibility
+image, with no minimum or distance blend against the original. The
+local light volume draws use finite rays to their interpolated centers.
+The sun and local lights use the same scene and transmission tests.
+
+The build runs on the graphics queue before the first supported light.
+The GPU clears unused primitives to NaN and builds a single BLAS and
+identity TLAS each frame. It reserves 2,434,464 triangle slots for the
+current frame and 65,536 for water. Water is submitted after lighting, so
+the next frame uses the preceding water surface. Camera and cascade meshes
+can overlap. The counter reports submissions, not distinct meshes.
+Grass and actors are subsets of the totals. A sampled count over capacity
+logs `OVERFLOW` and excess writes are dropped.
+
+The half-size GI pass samples cosine-weighted paths, testing visibility
+to the sun at secondary hits. It uses depth-verified G-buffer colors,
+then per-triangle material samples when available and a neutral fallback.
+It approximates sky fill and does not replace the original material BRDF
+or environment probes. Distance-weighted occlusion comes from first hits.
+A two-scale depth and normal filter precedes the full-size composite.
+World lighting replaces the optional GTAO and SSGI passes on supported
+frames. Other rendering paths may still use the base renderer.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LARECOMP_WORLD_RAYS` | 8 | Sun samples per visibility pixel, 1–32 |
+| `LARECOMP_SUN_RADIUS` | 0.016 | Sun disk radius as a slope |
+| `LARECOMP_WORLD_PATHS` | 6 | Diffuse paths per GI pixel, 1–24 |
+| `LARECOMP_WORLD_BOUNCES` | 2 | Secondary surfaces per path, 1–3 |
+| `LARECOMP_WORLD_GI` | 0.7 | Indirect diffuse contribution |
+| `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
+| `LARECOMP_WORLD_DEBUG` | 0 | 1 shows indirect light, 2 shows visibility from occlusion |
+
+For outdoor validation enable Vulkan validation, set `LARECOMP_SUN_FROM`
+to a frame after loading and `LARECOMP_SUN_DUMP` to a later frame.
+Capture gameplay before and after the switch. The renderer writes
+`build/sun.png` (white is visible) and `build/bounce.png` (filtered
+irradiance, mapped to SDR). Leave at least two 30-frame sampling intervals
+after the switch. Run these checks with glslc and spirv-val on PATH.
+
+    python tools/test_ray_capture.py
+    python tools/test_ray_sun.py
+    python tools/test_ray_world.py --log path/to/test.log
+
+The test targets an outdoor save with water, actors, grass and sunlight.
+It cannot prove coverage of every map or shader. Camera and cascade
+culling, unsubmitted objects, transparent effects, alternate lighting
+programs and geometry with incompatible varyings remain limitations.
+Cutout visibility uses 64 samples per triangle. Coarse silhouettes,
+faceted shadow boundaries and camera-dependent color at disocclusions
+can still be visible.

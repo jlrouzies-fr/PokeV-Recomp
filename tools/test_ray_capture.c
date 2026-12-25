@@ -83,16 +83,31 @@ int main(void) {
     assert(!ray_capture_geometry(6,5));
     assert(stone_height(3,0x8592a4810605abf8ull)>0);
     assert(!ray_capture_geometry(4,4));
+    assert(!world_vertex(NULL,false));
+    assert(!world_geometry(256,0,0));
+    assert(!world_geometry(2,1,4));
+    assert(!world_geometry(15,1,-1));
+    static const char light[] =
+        "#version 460\n"
+        "layout(set=1,binding=18) uniform Scale {vec4 rscale[65];};\n"
+        "layout(set=1,binding=5) uniform Camera {uvec4 cb5[32];};\n"
+        "layout(set=1,binding=32) uniform sampler2D t0;\n"
+        "layout(location=0) in vec4 v0;layout(location=1) in vec4 v1;\n"
+        "layout(location=0) out vec4 c0;\n"
+        "void main(){c0=uintBitsToFloat(cb5[15]);}\n";
+    assert(!world_point(NULL) && !world_point(ground));
     char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
                        ray_capture_geometry(4,3), ray_capture_geometry(4,5),
                        ray_capture_vertex(ground,2), ray_capture_geometry(2,0), ray_capture_geometry(6,3),
                        ray_capture_geometry(4,-1), ray_capture_geometry(5,-1),
                        world_vertex(vert,false), world_vertex(ground,true),
                        world_geometry(0x3d,2,0), world_geometry(0xff,1,1),
-                       world_geometry(3,3,1), world_geometry(15,1,6)};
+                       world_geometry(3,3,1), world_geometry(15,1,6),
+                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light)};
     const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom","branch.geom","canopy.geom",
                           "world.vert","world_ground.vert","world_sparse.geom","world_grass.geom",
-                          "world_cascade.geom","world_canopy.geom"};
+                          "world_cascade.geom","world_canopy.geom",
+                          "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag"};
     for (size_t i=0;i<sizeof paths/sizeof paths[0];i++) {
         FILE *f=fopen(paths[i],"wb");
         assert(sources[i] && f && fputs(sources[i],f)>=0);

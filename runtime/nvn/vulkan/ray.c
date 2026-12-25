@@ -239,7 +239,7 @@ bool vk_ray_capture_due(uint64_t frame) {
     if (vk_ray_world) return initialized;
     return frame && frame == atomic_load_explicit(&target, memory_order_relaxed);
 }
-enum { WORLD_MAX = 2500000, WORLD_HEADER = 64, CAPACITY = 524288, HEADER_BYTES = 16, TRI_BYTES = 48 };
+enum { WORLD_MAX = 2500000, WATER_MAX = 65536, WORLD_HEADER = 64, CAPACITY = 524288, HEADER_BYTES = 16, TRI_BYTES = 48 };
 
 void vk_ray_capture_init(void) {
     const char *opt = ENV("LARECOMP_RAY_CAPTURE_FRAME");
@@ -280,7 +280,7 @@ fail:
 }
 
 VkDescriptorBufferInfo vk_ray_capture_info(void) {
-    return (VkDescriptorBufferInfo){capture.buffer, 0, vk_ray_world ? WORLD_HEADER + WORLD_MAX * TRI_BYTES : HEADER_BYTES + CAPACITY * TRI_BYTES};
+    return (VkDescriptorBufferInfo){capture.buffer, 0, vk_ray_world ? WORLD_HEADER + (WORLD_MAX + WATER_MAX) * TRI_BYTES : HEADER_BYTES + CAPACITY * TRI_BYTES};
 }
 
 typedef struct {
@@ -457,7 +457,7 @@ void vk_ray_capture_present(uint64_t frame) {
 // path and no additional frame of latency for animated vertices.
 static struct {
     VkCommandPool pool;
-    VkCommandBuffer clear, build;
+    VkCommandBuffer clear, build, initialize;
     World scene;
     RayBuffer instance, stats;
     uint64_t seq, sampled;
@@ -487,16 +487,30 @@ static bool world_init(void) {
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, .pInheritanceInfo = &inherit};
     VkBufferUsageFlags input = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    if (!ray_buffer(&capture, WORLD_HEADER + WORLD_MAX * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+    if (!ray_buffer(&capture, WORLD_HEADER + (WORLD_MAX + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) ||
         !ray_buffer(&live.stats, WORLD_HEADER, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
         !ray_buffer(&live.instance, sizeof(VkAccelerationStructureInstanceKHR), input, true)) goto fail;
+    // A water surface is submitted after lighting. Keep its vertices for the
+    // next build only. A map/reset starts with an inactive tail, and fewer
+    // submissions next frame cannot leave any old triangles in the scene.
+    VkDeviceSize water_bytes = WATER_MAX * TRI_BYTES;
+    VkDeviceSize late = WORLD_HEADER + WORLD_MAX * TRI_BYTES;
+    if (vkAllocateCommandBuffers(dev, &ai, &live.initialize) != VK_SUCCESS ||
+        vkBeginCommandBuffer(live.initialize, &begin) != VK_SUCCESS) goto fail;
+    world_sync(live.initialize);
+    vkCmdFillBuffer(live.initialize, capture.buffer, late, water_bytes, 0x7fc00000);
+    if (vkEndCommandBuffer(live.initialize) != VK_SUCCESS) goto fail;
     if (vkAllocateCommandBuffers(dev, &ai, &live.clear) != VK_SUCCESS ||
         vkBeginCommandBuffer(live.clear, &begin) != VK_SUCCESS) goto fail;
     world_sync(live.clear);
-    uint32_t header[WORLD_HEADER/4] = {0, WORLD_MAX, [14] = 1};
+    uint32_t header[WORLD_HEADER/4] = {0, WORLD_MAX-WATER_MAX, [12] = WATER_MAX, [14] = 1};
     vkCmdUpdateBuffer(live.clear, capture.buffer, 0, sizeof header, header);
-    vkCmdFillBuffer(live.clear, capture.buffer, WORLD_HEADER, VK_WHOLE_SIZE, 0x7fc00000);
+    vkCmdFillBuffer(live.clear, capture.buffer, WORLD_HEADER, (WORLD_MAX-WATER_MAX)*TRI_BYTES, 0x7fc00000);
+    VkBufferCopy tail = {late, late-water_bytes, water_bytes};
+    vkCmdCopyBuffer(live.clear, capture.buffer, capture.buffer, 1, &tail);
+    world_sync(live.clear);
+    vkCmdFillBuffer(live.clear, capture.buffer, late, water_bytes, 0x7fc00000);
     world_sync(live.clear);
     if (vkEndCommandBuffer(live.clear) != VK_SUCCESS ||
         vkAllocateCommandBuffers(dev, &ai, &live.build) != VK_SUCCESS ||
@@ -536,17 +550,21 @@ static void world_present(uint64_t frame) {
     if (live.seq && vk_completed_seq() >= live.seq) {
         if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, WORLD_HEADER) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
-            LOG("[world] frame %llu triangles %u/%u terrain %u foliage %u other %u cascade %u%s\n",
-                (unsigned long long)live.sampled, p[0], p[1], p[2], p[3], p[4], p[5], p[0]>p[1] ? " OVERFLOW" : "");
+            LOG("[world] frame %llu triangles %u/%u terrain %u foliage %u other %u cascade %u grass %u actors %u water-next %u/%u%s\n",
+                (unsigned long long)live.sampled, p[0], p[1], p[2], p[3], p[4], p[5], p[7], p[8], p[6], p[12], p[0]>p[1] || p[6]>p[12] ? " OVERFLOW" : "");
         }
         live.seq = 0;
     }
     if (!live.seq && live.built && frame % 30 == 0) {
+        // Water writes after the build barrier. Make those counters visible
+        // to the transfer before asynchronously sampling the header.
+        vk_full_barrier(vk_cmd());
         VkBufferCopy region = {0, 0, WORLD_HEADER};
         rec_CmdCopyBuffer(vk_cmd(), capture.buffer, live.stats.buffer, 1, &region);
         live.seq = vk_pending_seq();
         live.sampled = frame;
     }
+    if (!initialized) rec_CmdExecuteCommands(vk_cmd(), 1, &live.initialize);
     rec_CmdExecuteCommands(vk_cmd(), 1, &live.clear);
     live.built = false;
     initialized = true;

@@ -8,8 +8,10 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
+query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
+src = src.replace("            WORLD_QUERY", query)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "bounce", "world_filter", "world_apply"):
+    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -29,7 +31,8 @@ args = parser.parse_args()
 if args.log:
     log = args.log.read_text(encoding="utf-8", errors="replace")
     for marker in ("validation enabled (stop on error)", "validation run: ending", "[world] live BVH ready",
-                   "[sun] active frame", "[world] diffuse paths"):
+                   "[sun] active frame", "[world] diffuse paths", "[world] native cascade resolve bypassed",
+                   "[world] local light visibility active"):
         if marker not in log:
             raise SystemExit("Missing " + marker)
     if re.search(r"VUID-|validation error|device lost|scene build failed|shader compilation failed|\[world\].* OVERFLOW", log, re.I):
@@ -48,5 +51,15 @@ if args.log:
         assert rgb.getextrema() == ((0, 255),) * 3
         r, g, b = rgb.split()
         assert r.tobytes() == g.tobytes() == b.tobytes()
+    stats = re.findall(r"grass (\d+) actors (\d+) water-next (\d+)/(\d+)", log)
+    assert any(int(grass) and int(actor) for grass, actor, _, _ in stats)
+    assert all(int(n) <= int(cap) for _, _, n, cap in stats)
+    with Image.open(args.log.parent / "build" / "bounce.png") as im:
+        assert im.size == rgb.size
+        assert all(high - low > 20 for low, high in im.convert("RGB").getextrema())
+    cascades = [line for line in log.splitlines() if line.startswith("[world-draw]") and "depth=1024x1024x2" in line]
+    if cascades:
+        assert all("cap=3" in line for line in cascades), "Native caster rasterized"
+        print(len(cascades), "capture-only cascade draws")
     print(outdoor, "outdoor samples with active geometry")
 print("World shaders validated")

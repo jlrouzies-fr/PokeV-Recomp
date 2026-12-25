@@ -1,3 +1,4 @@
+#include "world_query.h"
 #include "ray_capture.h"
 #include "grass.h"
 #include <stdio.h>
@@ -312,7 +313,7 @@ char *world_vertex(const char *source, bool terrain) {
 // Preserve sparse varying locations. The raster triangle is always emitted,
 // even for a rejected or inactive ray primitive.
 char *world_geometry(uint32_t outputs, int kind, int cutout) {
-    if (outputs > 255 || kind < 0 || kind > 3 || cutout < 0 || cutout > 6 ||
+    if (outputs > 255 || kind < 0 || kind > 5 || (cutout < 0 && cutout != -3 && cutout != -5) || cutout > 6 ||
         (cutout && !(outputs & 1))) return NULL;
     char *s = calloc(1, 8192);
     if (!s) return NULL;
@@ -327,7 +328,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
     if (cutout)
         pos+=snprintf(s+pos,8192-pos,
             "layout(set=1,binding=%d) uniform sampler2D leaf;\n%s",
-            32 + (cutout-1)%3, cutout>3 ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
+            32 + (cutout<0 ? -cutout : (cutout-1)%3), (cutout<0 || cutout>3) ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
     pos+=snprintf(s+pos,8192-pos,
         "void capture(){\n"
         " if(enabled[0]==0u||mesh.stats[13]!=0u)return;\n"
@@ -340,7 +341,12 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         );
     // The two orientations of each small triangle share a square grid.
     // Reflect the upper triangles into the otherwise unused half of the mask.
-    if (cutout)
+    if (cutout<0)
+        pos+=snprintf(s+pos,8192-pos,
+            " vec4 tr=uintBitsToFloat(cb8[1]);\n"
+            " vec2 uv=((a0[0].xy+a0[1].xy+a0[2].xy)/3.-tr.zw)*tr.xy;\n"
+            " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n");
+    if (cutout>0)
         pos+=snprintf(s+pos,8192-pos,
             " vec4 tr=%s; vec2 uv[3];\n"
             " for(int i=0;i<3;i++){uv[i]=(a0[i].xy-tr.zw)*tr.xy; if(category!=3)uv[i].y=1.-uv[i].y;}\n"
@@ -351,11 +357,19 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
             "  vec4 c=textureLod(leaf,uv[0]+b.x*(uv[1]-uv[0])+b.y*(uv[2]-uv[0]),0.);\n"
             "  if(c.a>.45){opacity[j>>5]|=1u<<(j&31);alb+=c.rgb;samples++;}\n"
             " }\n"
-            " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,category==1?.72:1.));\n",
+            " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,category==5?.57:category==1&&samples<64.?.78:1.));\n",
             cutout>3 ? "uintBitsToFloat(cb8[1])" : "vec4(1,1,0,0)");
     pos+=snprintf(s+pos,8192-pos,
-        " uint idx=atomicAdd(mesh.count,1u); atomicAdd(mesh.stats[category],1u);\n"
-        " if(idx>=mesh.cap)return;\n"
+        " uint idx;\n"
+        " if(category==4){\n"
+        "  uint water=atomicAdd(mesh.stats[4],1u);if(water>=mesh.stats[10])return;\n"
+        "  idx=mesh.cap+mesh.stats[10]+water;rgb=packUnorm4x8(vec4(.06,.18,.22,.07));\n"
+        " }else{\n"
+        "  idx=atomicAdd(mesh.count,1u);atomicAdd(mesh.stats[category==5?1:category],1u);\n"
+        "  if(category==5)atomicAdd(mesh.stats[5],1u);\n"
+        "  if(enabled[0]==4u)atomicAdd(mesh.stats[6],1u);\n"
+        "  if(idx>=mesh.cap)return;\n"
+        " }\n"
         " mesh.v[3*idx]=uvec4(floatBitsToUint(p[0]),rgb);\n"
         " mesh.v[3*idx+1]=uvec4(floatBitsToUint(p[1]),opacity.x);\n"
         " mesh.v[3*idx+2]=uvec4(floatBitsToUint(p[2]),opacity.y);\n"
@@ -365,4 +379,60 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         pos+=snprintf(s+pos,8192-pos,"v%d=a%d[i];\n",i,i);
     strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
     return s;
+}
+
+// Local light volumes export their clip coordinates at v0, the light
+// center at v1 and read scene depth from t0. Preserve the game's BRDF,
+// spot cone and attenuation. Only multiply its RGB by light visibility.
+char *world_point(const char *source) {
+    if (!source || strncmp(source,"#version",8) || !strstr(source,"vec4 rscale[65]") ||
+        !strstr(source,"in vec4 v0;") || !strstr(source,"in vec4 v1;") ||
+        !strstr(source,"cb5[15]") || !strstr(source,"uniform sampler2D t0;") ||
+        !strstr(source,"out vec4 c0;")) return NULL;
+    static const char tail[] =
+        "#define WORLD_MESH floatBitsToUint(rscale[3].zw)\n"
+        "#define WORLD_SCENE floatBitsToUint(rscale[3].xy)\n"
+        WORLD_QUERY
+        "void main(){\n"
+        "    shellOriginal();\n"
+        "    if(all(equal(floatBitsToUint(rscale[3].xy),uvec2(0)))||dot(c0.rgb,c0.rgb)<1e-10)return;\n"
+        "    mat4 invVP=mat4(uintBitsToFloat(cb5[12]),uintBitsToFloat(cb5[13]),uintBitsToFloat(cb5[14]),uintBitsToFloat(cb5[15]));\n"
+        "    float z=texelFetch(t0,clamp(ivec2(gl_FragCoord.xy),ivec2(0),textureSize(t0,0)-1),0).r;\n"
+        "    vec4 h=invVP*vec4(v0.xy/v0.w,z,1.);\n"
+        "    if(z<=0.||abs(h.w)<1e-6)return;\n"
+        "    vec3 P=h.xyz/h.w;\n"
+        "    vec3 delta=v1.xyz-P;\n"
+        "    float dist=length(delta);\n"
+        "    if(!(dist>.04))return;\n"
+        "    vec3 L=delta/dist;\n"
+        "    vec3 T=normalize(cross(L,abs(L.y)<.98?vec3(0,1,0):vec3(1,0,0)));\n"
+        "    vec3 B=cross(L,T);\n"
+        "    float phase=6.283185*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
+        "    float sum=0.;\n"
+        "    for(int s=0;s<4;s++){\n"
+        "        float theta=phase+float(s)*2.39996323;\n"
+        "        vec3 D=normalize(delta+min(.045,.03*dist)*sqrt((float(s)+.5)*.25)*(cos(theta)*T+sin(theta)*B));\n"
+        "        uint i;float d,visibility;\n"
+        "        trace(P+.008*L,D,dist-.018,true,i,d,visibility);\n"
+        "        sum+=visibility;\n"
+        "    }\n"
+        "    c0.rgb*=sum*.25;\n"
+        "}\n";
+    static const char ext[] =
+        "#extension GL_EXT_ray_query : require\n"
+        "#extension GL_EXT_buffer_reference2 : require\n"
+        "#extension GL_EXT_buffer_reference_uvec2 : require\n";
+    char *result=shell_wrap(source,tail);
+    if (!result) return NULL;
+    char *line=strchr(result,'\n');
+    if (!line) { free(result); return NULL; }
+    size_t off=(size_t)(line+1-result);
+    char *full=malloc(strlen(result)+sizeof ext);
+    if (full) {
+        memcpy(full,result,off);
+        strcpy(full+off,ext);
+        strcat(full,result+off);
+    }
+    free(result);
+    return full;
 }
