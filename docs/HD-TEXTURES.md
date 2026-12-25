@@ -108,3 +108,17 @@ surface sample to the tool with `--detail-radius 6`. This subtracts broad
 illumination before adding fine relief, so garment markings and stone
 boundaries keep their existing shapes. The radius is in input pixels.
 Use a seamless input for repeated materials and inspect the tile edges.
+
+## Matching a material to draws
+
+Set `LARECOMP_MATERIAL_FRAME=940` to trace the fragment texture bindings
+on frame 940 only. Use a positive frame number. This is disabled by default.
+Run with `LARECOMP_DUMP_GLSL=1` to correlate the local shader files with
+the hexadecimal `vs` and `fs` addresses from the same run. The addresses
+may change between runs. Keep shader dumps local.
+
+Each `[material]` record identifies a nonzero texture hash, the fragment
+texture index, whether a replacement was loaded, render target count
+and Vulkan primitive topology. The `shader` field is the fragment shader
+hash. These are bindings at draw submission, including draws that can
+be occluded or discarded later. The trace cannot count visible pixels.

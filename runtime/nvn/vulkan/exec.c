@@ -9311,6 +9311,26 @@ static void draw_(CmdRec *r, bool indexed) {
         else dc.a = count, dc.b = run_n[0], dc.c = first, dc.e = base_inst + run_at[0];
         objmv_capture(pr, pp, vl.used_streams, sets, dyn, nv_dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &dc);
     }
+    // One-frame material audit. Pool bindings describe submitted geometry, not final visibility.
+    // Keep it off the descriptor cache path so cached draws are recorded too.
+    static _Thread_local int64_t material_frame = -1;
+    if (material_frame < 0) {
+        const char *value = ENV("LARECOMP_MATERIAL_FRAME");
+        material_frame = value && *value ? strtoll(value, NULL, 10) : 0;
+        if (material_frame < 0) material_frame = 0;
+    }
+    if (material_frame && !raster_discard && nruns && st.program &&
+        vk_frame_counter() + 1 == (uint64_t)material_frame) {
+        for (int i = 0; i < pr->fi->ntex && i < 64; ++i) {
+            NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[i]);
+            const TexBackend *b = tex ? tex->backend : NULL;
+            if (!b || !b->data_hash) continue;
+            LOG("[material] frame=%llu vs=%llx fs=%llx shader=%016llx tex=%d hash=%016llx hd=%d rt=%d topo=%d\n",
+                (unsigned long long)material_frame, (unsigned long long)st.program->stages[0].code_addr,
+                (unsigned long long)st.program->stages[1].code_addr, (unsigned long long)g_cur_fs_hash,
+                i, (unsigned long long)b->data_hash, (int)b->hd, (int)st.rt.ncolor, (int)topo);
+        }
+    }
     PlDrawCall pl_dc = {.kind = g_ind_gpu && ind_ok ? 2 : use_index ? 1 : 0, .indexed = indexed};  // (planar reflections)
     if (pl_dc.kind == 2) pl_dc.buf = gmem_buf, pl_dc.off = g_ind_off, pl_dc.a = g_ind_stride;
     else if (pl_dc.kind == 1) pl_dc.a = icount, pl_dc.b = run_n[0], pl_dc.d = base_vertex, pl_dc.e = base_inst + run_at[0];
