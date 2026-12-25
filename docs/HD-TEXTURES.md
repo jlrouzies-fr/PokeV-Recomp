@@ -152,7 +152,10 @@ enabled` in the log to confirm that the renderer compiled the extra
 geometry stage for a known terrain shader.
 
 The geometry stage draws successive copies of nearby terrain triangles
-above the original ground. A world-space pattern cuts each layer into
+up to 18 mm above the original ground on a recognized terrain array pair.
+Close shots fade to the original surface below 4 units of camera depth.
+Thin paving laid over grass can still intersect raised blades.
+A world-space pattern cuts each layer into
 tapered tufts, fading out between 7 and 16 game units. This adds depth
 to the main view only. Collision and shadow maps stay unchanged. The
 mask uses the green component of the surface color, so texture packs
@@ -167,7 +170,8 @@ stages against synthetic inputs.
 ## Short fur and down
 
 Set `LARECOMP_FUR_SHELLS=1` to try the experimental coat on Sprigatito
-and Quaxly. The option defaults to off and works independently of the
+and Quaxly. Close-ups below 2 units of camera depth use the base surface.
+The option defaults to off and works independently of the
 grass setting. The Vulkan renderer checks the body shader and the
 original albedo hash for each draw. Other creatures using the same
 shader keep their original silhouettes.

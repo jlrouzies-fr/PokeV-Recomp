@@ -8855,12 +8855,19 @@ static void draw_(CmdRec *r, bool indexed) {
     alias_draw_check();
     resolve_feedback(pr);
     snap_reason = "draw-depthwrite";
-    float coat_row[4] = {1, 1, 0, 0};
+    float shell_row[4] = {1, 1, 0, 0};
     bool coat = pr->shell_hash == FUR_SHADER_HASH && pr->gs;
     if (coat) {
         NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[4]);
         const TexBackend *b = tex ? tex->backend : NULL;
-        if (b) coat_row[2] = fur_length(b->data_hash);
+        if (b) shell_row[2] = fur_length(b->data_hash);
+    }
+    bool lawn = pr->shell_hash && pr->gs && !coat;
+    if (lawn && st.rt.ncolor >= 4 && pr->fi->ntex >= 5) {
+        NvnTexture *a = shader_texture_object(1, &pr->fi->tex[3]);
+        NvnTexture *b = shader_texture_object(1, &pr->fi->tex[4]);
+        const TexBackend *ta = a ? a->backend : NULL, *tb = b ? b->backend : NULL;
+        if (ta && tb && grass_arrays(ta->data_hash, tb->data_hash)) shell_row[2] = 1;
     }
     float capture_row[4] = {1, 1, 0, 0};
     if (pr->stone && pr->gs && st.rt.ncolor >= 4) {
@@ -8874,7 +8881,7 @@ static void draw_(CmdRec *r, bool indexed) {
                     (unsigned long long)b->data_hash, capture_row[3] * 1000);
         }
     }
-    bool shell_depth = (capture_row[3] > 0 || (pr->shell_hash && pr->gs && (!coat || coat_row[2] > 0))) &&
+    bool shell_depth = (capture_row[3] > 0 || shell_row[2] > 0) &&
                        st.ds[0] && compare_fn(st.ds[2]) == VK_COMPARE_OP_EQUAL;
     if (st.rt.depth && (shell_depth || (st.ds[0] && st.ds[1]) || draw_writes_stencil())) snapshots_invalidate(st.rt.depth);
     snap_reason = "draw-colorwrite";
@@ -9143,7 +9150,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (b && ray_solid_material(b->data_hash)) capture_row[2] = 1;
         }
     }
-    const float *vertex_row = coat ? coat_row : pr->capture_slots ? capture_row : NULL;
+    const float *vertex_row = (coat || lawn) ? shell_row : pr->capture_slots ? capture_row : NULL;
     VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, vertex_row, NULL, 0, 0, 0, NULL, dyn, &ndyn);
     uint32_t nv_dyn = ndyn;  // (the vertex set's share of the offsets: objmv_capture and planar_capture swap that set)
     PROF_ADD(prof_sets);

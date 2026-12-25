@@ -24,6 +24,10 @@ int main(void) {
         "layout(location=1) out vec4 c1;\n"
         "void main(){c1=texture(t4,vec3(v0.xy,0.0));}\n";
     char *a, *b;
+    assert(grass_arrays(0xe3b9a7d8c0d56651ull, 0x846e2c9fe7f6e315ull));
+    assert(!grass_arrays(0xe3b9a7d8c0d56651ull, 0));
+    assert(!grass_arrays(0, 0x846e2c9fe7f6e315ull));
+    assert(!grass_arrays(0xb95d31d14bc77cedull, 0xc0fcccc9c9758f9cull));
     uint64_t terrain = 0x36be4e67b917a52eull;
     assert(!grass_sources(0, 3, v, f, &a, &b));
     assert(!grass_sources(terrain, 7, v, f, &a, &b));
@@ -32,6 +36,8 @@ int main(void) {
     assert(!a && !b);
     assert(grass_sources(terrain, 3, v, f, &a, &b));
     assert(strstr(a, "shellOriginal()") && strstr(b, "shellOriginal()"));
+    assert(strstr(a, "lawnParams.z") && strstr(b, "smoothstep(2.5,4.0,"));
+    assert(strstr(b, "if(t>0.0)") && !strstr(b, "else c1.rgb"));
     char *x, *y;
     assert(!grass_sources(terrain, 3, a, b, &x, &y));
     save("shell.vert", a);
@@ -62,6 +68,7 @@ int main(void) {
     assert(!a && !b);
     assert(fur_sources(13, body, skin, &a, &b));
     assert(!fur_sources(13, a, b, &x, &y));
+    assert(strstr(b, "gl_FragCoord.w>=0.5"));
     save("fur.vert", a);
     save("fur.frag", b);
     save("fur.geom", fur_geometry());

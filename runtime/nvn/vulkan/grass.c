@@ -2,12 +2,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+bool grass_arrays(uint64_t a, uint64_t b) {
+    return a == 0xe3b9a7d8c0d56651ull && b == 0x846e2c9fe7f6e315ull;
+}
+
 // The terrain exports UVs at location 0 and world position at 1. Supply the
 // projection of a one-metre vertical displacement from the same camera, so the
 // geometry stage requires no extra descriptors, push constants or bindings.
 static const char vertex_tail[] =
+    "layout(std140,set=0,binding=18) uniform Lawn { vec4 lawnParams; };\n"
     "layout(location=2) out vec4 grassUp;\n"
-    "void main(){ shellOriginal(); grassUp = uintBitsToFloat(cb5[1]); }\n";
+    "void main(){ shellOriginal(); grassUp = uintBitsToFloat(cb5[1])*lawnParams.z; }\n";
 
 const char *grass_geometry(void) {
     return
@@ -24,13 +29,13 @@ const char *grass_geometry(void) {
         "void main(){\n"
         "  float z=min(gl_in[0].gl_Position.w,min(gl_in[1].gl_Position.w,gl_in[2].gl_Position.w));\n"
         "  float farZ=max(gl_in[0].gl_Position.w,max(gl_in[1].gl_Position.w,gl_in[2].gl_Position.w));\n"
-        "  int count=(z<16.0 && farZ>0.0)?18:0;\n"
+        "  int count=(z<16.0 && farZ>2.5 && dot(upIn[0],upIn[0])>0.0)?18:0;\n"
         "  for(int j=0;j<=count;j++){\n"
         "    float t=float(j)/18.0;\n"
         "    for(int i=0;i<3;i++){\n"
         "      vec4 p=gl_in[i].gl_Position;\n"
-        "      float fade=1.0-smoothstep(7.0,16.0,p.w);\n"
-        "      gl_Position=p+upIn[i]*(0.052*t*fade);\n"
+        "      float fade=smoothstep(2.5,4.0,p.w)*(1.0-smoothstep(7.0,16.0,p.w));\n"
+        "      gl_Position=p+upIn[i]*(0.018*t*fade);\n"
         "      uvOut=uvIn[i]; worldOut=worldIn[i]; layer=t; EmitVertex();\n"
         "    }\n"
         "    EndPrimitive();\n"
@@ -50,7 +55,7 @@ static const char fragment_tail[] =
     "  shellOriginal();\n"
     "  float t=grassLayer;\n"
     "  float green=c1.g-max(c1.r,c1.b);\n"
-    "  float weight=smoothstep(.008,.045,green)*(1.0-smoothstep(7.0,16.0,1.0/gl_FragCoord.w));\n"
+    "  float weight=smoothstep(.035,.085,green)*smoothstep(2.5,4.0,1.0/gl_FragCoord.w)*(1.0-smoothstep(7.0,16.0,1.0/gl_FragCoord.w));\n"
     "  if(t>0.0){\n"
     "    if(weight<.02) discard;\n"
     "    vec2 p=v1.xz;\n"
@@ -62,7 +67,7 @@ static const char fragment_tail[] =
     "    float width=(.41-.30*t)*weight;\n"
     "    if(t>height || dot(delta,delta)>width*width) discard;\n"
     "    c1.rgb*=mix(vec3(.64,.74,.56),vec3(1.65,1.48,.93),t)*(.88+.25*rnd.x);\n"
-    "  }else c1.rgb*=1.0-.33*weight;\n"
+    "  }\n"
     "}\n";
 
 char *shell_wrap(const char *source, const char *tail) {
@@ -83,7 +88,7 @@ bool grass_sources(uint64_t hash, uint32_t outputs, const char *vert, const char
                    char **out_vert, char **out_frag) {
     *out_vert = *out_frag = NULL;
     if ((hash != 0x36be4e67b917a52eull && hash != 0x950f4f0e19af878eull) || outputs != 3 ||
-        !vert || !frag || !strstr(vert, "out vec4 v1;") || !strstr(vert, "cb5[1][3]") ||
+        !vert || !frag || strstr(vert, "binding = 18") || !strstr(vert, "out vec4 v1;") || !strstr(vert, "cb5[1][3]") ||
         !strstr(frag, "in vec4 v1;") || !strstr(frag, "out vec4 c1;") ||
         !strstr(frag, "uniform sampler2DArray t4;") || strstr(frag, "early_fragment_tests")) return false;
     char *v = shell_wrap(vert, vertex_tail), *f = shell_wrap(frag, fragment_tail);

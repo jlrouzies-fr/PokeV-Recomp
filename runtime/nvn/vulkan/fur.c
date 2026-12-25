@@ -8,9 +8,9 @@
 float fur_length(uint64_t albedo) {
     switch (albedo) {
         case 0xb95d31d14bc77cedull:
-        case 0x1c4f055c3eee4d8dull: return .0065f;
+        case 0x1c4f055c3eee4d8dull: return .0025f;
         case 0xc0fcccc9c9758f9cull:
-        case 0x1d1b7b014383264eull: return .0035f;
+        case 0x1d1b7b014383264eull: return .0012f;
         default: return 0;
     }
 }
@@ -49,7 +49,7 @@ const char *fur_geometry(void) {
         "    float t=float(j)*.1;\n"
         "    for(int i=0;i<3;i++){\n"
         "      vec4 p=gl_in[i].gl_Position;\n"
-        "      gl_Position=p+disp[i]*(t*(1.0-smoothstep(5.0,10.0,p.w)));\n"
+        "      gl_Position=p+disp[i]*(t*smoothstep(2.0,3.5,p.w)*(1.0-smoothstep(5.0,10.0,p.w)));\n"
         "      uvOut=uv[i]; normalOut=norm[i]; tangentOut=tangentIn[i]; coat=t; EmitVertex();\n"
         "    }\n"
         "    EndPrimitive();\n"
@@ -64,6 +64,7 @@ static const char fragment[] =
     "void main(){\n"
     "  shellOriginal();\n"
     "  if(coatLayer>0.0){\n"
+    "    if(gl_FragCoord.w>=0.5 || c1.b>1.3*c1.r || c1.r>1.25*c1.g) discard;\n"
     "    if(c1.r>c1.b*2.0 && c1.g>c1.b*1.6 && c1.r>c1.g) discard;\n"
     "    float t=coatLayer;\n"
     "    vec2 p=v0.xy*182.0;\n"
@@ -73,7 +74,7 @@ static const char fragment[] =
     "    h=(h^(h>>16))*2246822519u; h^=h>>13;\n"
     "    vec2 d=fract(q)-.5-(vec2(h&255u,(h>>8)&255u)/255.0-.5)*.62;\n"
     "    float seed=float(h>>16)/65535.0;\n"
-    "    float width=(.59-.41*t)*(1.0-smoothstep(5.0,10.0,1.0/gl_FragCoord.w));\n"
+    "    float width=(.51-.39*t)*smoothstep(2.0,3.5,1.0/gl_FragCoord.w)*(1.0-smoothstep(5.0,10.0,1.0/gl_FragCoord.w));\n"
     "    if(t>.48+.58*seed || dot(d,d)>width*width) discard;\n"
     "    c1.rgb*=mix(vec3(.83,.82,.8),vec3(1.12,1.09,1.04),t)*(.97+.06*seed)*(1.0+.24*v2.w*v2.w);\n"
     "  }\n"
