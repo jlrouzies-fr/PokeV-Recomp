@@ -101,3 +101,22 @@ Brightness approximates height, so painted details may appear raised.
 The original face covers gaps and remains the ray acceleration geometry.
 The original normal maps still drive shading. This option is off by default.
 Run python tools/test_ray_capture.py to validate the shader variants.
+
+### Blended stepping stones
+
+A compatible HD pack can provide a linear height field in the otherwise
+unused alpha channel of the path albedo (8592a4810605abf8). Black is ground
+level and white raises the stone by 35 mm. Supply a matching tangent-space
+normal map (5ff244a5f437da1d) for edge shading. Only set
+LARECOMP_PATH_HEIGHT=1 with such a pack and the stone relief options above.
+An opaque alpha channel will raise the entire path. Example bake with a
+grayscale height map and a base normal that contains only the fine detail:
+
+    python tools/za/material_maps.py height.png out --path-albedo path.png --normal detail.png --strength 6.5 --wrap
+
+Use albedo.png and normal.png under the original hashes in the HD pack.
+
+Each nearby path triangle is subdivided into 225 triangles. The geometry
+shader applies the material UV transform and fades height according to
+the sand blend. Collision, shadow casters and ray geometry remain at
+their original positions. Subdivision can be expensive on large paths.

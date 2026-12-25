@@ -2678,7 +2678,9 @@ static bool translate_program_now(Prog *p) {
             p->capture_mixed = ray_mixed_pass(hash);
             const char *relief = ENV("LARECOMP_STONE_RELIEF");
             int slot = stone_slot(hash);
-            if (p->capture_slots == 4 && slot && relief && atoi(relief) && p->fi->ntex > slot &&
+            bool path = p->capture_slots == 6 && ENV("LARECOMP_PATH_HEIGHT") && atoi(ENV("LARECOMP_PATH_HEIGHT")) &&
+                        strstr(p->fi->msl, "binding = 7) uniform CB7") && strstr(p->fi->msl, "cb7[9][3]");
+            if ((p->capture_slots == 4 || path) && slot && relief && atoi(relief) && p->fi->ntex > slot &&
                 strstr(p->fi->msl, "binding = 8) uniform CB8") &&
                 strstr(p->fi->msl, slot == 3 ? "binding = 35) uniform sampler2D t3;" :
                                                "binding = 37) uniform sampler2D t5;"))
@@ -8875,10 +8877,13 @@ static void draw_(CmdRec *r, bool indexed) {
     if (pr->stone && pr->gs && st.rt.ncolor >= 4) {
         NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[pr->stone]);
         const TexBackend *b = tex ? tex->backend : NULL;
-        if (b) capture_row[3] = stone_height(pr->stone, b->data_hash);
+        bool path = pr->capture_slots == 6;
+        if (b && path == (b->data_hash == 0x8592a4810605abf8ull) && (!path || b->hd))
+            capture_row[3] = stone_height(pr->stone, b->data_hash);
         if (capture_row[3] > 0) {
-            static atomic_bool seen[6];
-            if (!atomic_load(&seen[pr->stone]) && !atomic_exchange(&seen[pr->stone], true))
+            static atomic_bool seen[7];
+            int index = path ? 6 : pr->stone;
+            if (!atomic_load(&seen[index]) && !atomic_exchange(&seen[index], true))
                 LOG("[stone] relief draw %016llx, max %.1f mm\n",
                     (unsigned long long)b->data_hash, capture_row[3] * 1000);
         }
@@ -10486,7 +10491,7 @@ static VkImageView post_view(TexBackend *d) {
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8)
 // (3: DLAA's output as sRGB, dlaa_raw_in; 4: its output of the scene's light, fsr2_scene_on; 5-8 pv_resolve's)
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    static TexBackend img[9];
+    static TexBackend img[10];  // slot 9: neural rendering output
     TexBackend *d = &img[i];
     // (the format too: slot 4's follows the scene's light - B10G11R11 and RGBA16F aren't copy-compatible, and the
     // views and NGX's resource description are made from d->format)
@@ -10599,7 +10604,7 @@ static bool fsr2_early_on(void) {
 static bool fsr2_scene_on(void) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_DLAA_SCENE") || atoi(ENV("LARECOMP_DLAA_SCENE")) != 0;
-    return on && g_settings.taa == TAA_DLAA && vk_dlaa_scene_available();  // (not once its HDR feature failed: the picture's resolve)
+    return on && g_settings.taa == TAA_DLAA && !vk_nr_available() && vk_dlaa_scene_available();  // (not once its HDR feature failed: the picture's resolve)
 }
 // The smaller reads of the scene's light. Resolved at the post-processing pass, the bloom's chain before it (a
 // quarter-size copy of the light, then smaller ones, each blurred) still read the jittered light: at a quarter size
@@ -10870,6 +10875,30 @@ static bool fsr2_copy_(Prog *pr, NvnTexture *early) {
     rec_CmdExecuteCommands(cb, 1, &sec);
     vk_full_barrier(cb);
     if (!ok) return false;
+    // Send the resolved SDR picture to neural rendering before the HUD.
+    // Keep DLAA intact until the model has recorded a successful evaluation.
+    if (early && !hdr && dlaa && vk_nr_available()) {
+        TexBackend *nr = fsr2_image(9, VK_FORMAT_R16G16B16A16_SFLOAT, w, h,
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (nr) {
+            VkFsr2Frame input = fr;
+            input.color = ob->image; input.color_view = post_view(ob); input.color_format = ofmt;
+            input.out = nr->image; input.out_view = post_view(nr); input.out_format = nr->format;
+            VkCommandBuffer nc = fsr2_cmd();
+            bool applied = vk_nr_record(g_vk.dev, nc, &input);
+            VK_CHECK(vkEndCommandBuffer(nc));
+            rec_CmdExecuteCommands(cb, 1, &nc);
+            vk_full_barrier(cb);
+            if (applied) {
+                VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .srcOffsets = {{0, 0, 0}, {(int32_t)w, (int32_t)h, 1}},
+                                  .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .dstOffsets = {{0, 0, 0}, {(int32_t)w, (int32_t)h, 1}}};
+                rec_CmdBlitImage(cb, nr->image, VK_IMAGE_LAYOUT_GENERAL, ob->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
+                vk_full_barrier(cb);
+            }
+        }
+    }
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     if (dst) renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
@@ -14611,8 +14640,9 @@ static void mo_put(MoStr *o, const char *p, size_t n) {
 static void mo_puts(MoStr *o, const char *p) { mo_put(o, p, strlen(p)); }
 
 // (wind: a0 stays this frame's - no last frame's positions -, and mask leaves out the constant buffers kept)
+// Reserve room for built-ins within the 128-component vertex output budget.
 static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {
-    if (strstr(src, "push_constant") || strstr(src, "location = 30)") || strstr(src, "location = 31)")) return NULL;
+    if (strstr(src, "push_constant") || strstr(src, "location = 26)") || strstr(src, "location = 27)")) return NULL;
     const char *m = strstr(src, "\nvoid main()");
     if (!m) return NULL;
     m++;
@@ -14633,8 +14663,8 @@ static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {
     }
     mo_puts(&o, "layout(std430, set = 2, binding = 0) readonly buffer MvPrevPos { float mvpp_[]; };\n"
                 "layout(push_constant) uniform MvPc { uint off; float w, h, eps; } mvpc;\n"
-                "layout(location = 30) out vec4 mv_prev_;\n"
-                "layout(location = 31) out vec4 mv_cur_;\n"
+                "layout(location = 26) out vec4 mv_prev_;\n"
+                "layout(location = 27) out vec4 mv_cur_;\n"
                 "vec4 pa0;\n");
     // this frame's: main as it was
     const char *body = m + strlen("void main()");
@@ -14678,8 +14708,8 @@ static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {
 
 static const char *objmv_frag_src =
     "#version 450\n"
-    "layout(location = 30) in vec4 mp;\n"
-    "layout(location = 31) in vec4 mc;\n"
+    "layout(location = 26) in vec4 mp;\n"
+    "layout(location = 27) in vec4 mc;\n"
     "layout(set = 2, binding = 1) uniform sampler2D sdepth;\n"
     "layout(push_constant) uniform MvPc { uint off; float w, h, eps; } mvpc;\n"
     "layout(location = 0) out vec2 mv;\n"

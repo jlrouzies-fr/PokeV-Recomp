@@ -63,6 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('height', type=Path, help='8-bit height or albedo used as a luminance proxy')
     parser.add_argument('out', type=Path, help='new scratch directory')
+    parser.add_argument('--path-albedo', type=Path, help='pack a path height field into this diffuse map alpha')
     parser.add_argument('--normal', type=Path, help='existing RG tangent normal')
     parser.add_argument('--roughness', type=Path, help='existing red-channel roughness')
     parser.add_argument('--mask', type=Path, help='grayscale coverage, black preserves the original surface')
@@ -75,6 +76,8 @@ def main():
     with Image.open(args.height) as src:
         size = src.size
         height = np.asarray(src.convert('L'), dtype=np.float32) / 255
+    if args.path_albedo and (args.detail_radius is not None or args.mask):
+        parser.error('pass the finished path height field without detail filtering or masking')
     if args.detail_radius is not None:
         height = microdetail(height, args.detail_radius)
     normal = (field(args.normal, size, 'RGB') if args.normal else
@@ -83,7 +86,13 @@ def main():
              np.full_like(height, .65))
     mask = field(args.mask, size, 'L', Image.Resampling.BILINEAR) if args.mask else None
     maps = bake(height, normal, rough, args.strength, args.variation, args.wrap, args.flip_y, mask)
+    path_rgba = None
+    if args.path_albedo:
+        rgb = field(args.path_albedo, size, 'RGB')
+        path_rgba = np.dstack((rgb, height))
     args.out.mkdir(parents=True, exist_ok=False)
+    if path_rgba is not None:
+        Image.fromarray(np.rint(path_rgba * 255).astype(np.uint8)).save(args.out / 'albedo.png')
     for name, data in zip(('normal.png', 'roughness.png'), maps):
         Image.fromarray(np.rint(data * 255).astype(np.uint8)).save(args.out / name)
 

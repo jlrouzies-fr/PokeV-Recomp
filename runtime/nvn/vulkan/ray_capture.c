@@ -87,37 +87,52 @@ char *ray_capture_vertex(const char *source, int slots) {
 }
 
 int stone_slot(uint64_t hash) {
-    if (hash == 0xc379d7e56be71f36ull) return 3;
+    if (hash == 0xc379d7e56be71f36ull || hash == 0x8417f840e720289cull) return 3;
     if (hash == 0x9be7c13124892d4full) return 5;
     return 0;
 }
 
 float stone_height(int slot, uint64_t albedo) {
+    if (slot == 3 && albedo == 0x8592a4810605abf8ull) return 0.035f;
     if (slot == 3 && albedo == 0xaccd52c92c1bfb3cull) return 0.016f;
     if (slot == 5 && albedo == 0xe8527beec660be1eull) return 0.012f;
     return 0;
 }
 
-// These two passes share the UV transform and tangent basis. Use the same
+// These passes share the UV transform and tangent basis. Use the same
 // sampler as the material so replacement textures also drive the relief.
 // Keep the original bottom face for the depth prepass and ray proxy.
-// Five strips emit 35 vertices and 25 triangles with the parent winding.
+// Six-varying paths use one invocation per strip to stay below the
+// geometry output limit. Invocation zero alone emits the ray proxy.
 static const char relief[] =
     "layout(set=0,binding=18,std140) uniform RayRow { vec4 rayRow; };\n"
     "layout(set=0,binding=5,std140) uniform Camera { uvec4 cb5[16]; };\n"
     "layout(set=1,binding=8,std140) uniform Material { uvec4 cb8[2]; };\n"
     "layout(set=1,binding=32+STONE) uniform sampler2D albedo;\n"
+    "#if SLOTS == 6\n"
+    "layout(set=1,binding=7,std140) uniform Mix { uvec4 cb7[10]; };\n"
+    "#define GRID 15\n"
+    "#else\n"
+    "#define GRID 5\n"
+    "#endif\n"
     "#define BLEND(a) (a[0]*w.x+a[1]*w.y+a[2]*w.z)\n"
     "void stoneVertex(int x,int y){\n"
-    "  vec3 w=vec3(5-x-y,x,y)*0.2;\n"
+    "  vec3 w=vec3(GRID-x-y,x,y)/float(GRID);\n"
     "  b0=BLEND(a0); b1=BLEND(a1); b2=BLEND(a2); b3=BLEND(a3);\n"
     "  vec4 clip=gl_in[0].gl_Position*w.x+gl_in[1].gl_Position*w.y+gl_in[2].gl_Position*w.z;\n"
     "  vec4 tr=uintBitsToFloat(cb8[1]);\n"
     "  vec2 uv=(b0.xy-tr.zw)*tr.xy;\n"
     "  uv.y=1.0-uv.y;\n"
+    "#if SLOTS == 6\n"
+    "  b4=BLEND(a4); b5=BLEND(a5);\n"
+    "  float sand=clamp(b5.w*uintBitsToFloat(cb7[9].w),0.0,1.0);\n"
+    "  float height=textureLod(albedo,uv,1.0).a*(1.0-sand);\n"
+    "#else\n"
     "  vec3 rgb=textureLod(albedo,uv,2.0).rgb;\n"
     "  float lum=dot(rgb,vec3(0.2126,0.7152,0.0722));\n"
-    "  float h=smoothstep(0.045,0.42,lum)*rayRow.w*(1.0-smoothstep(6.0,12.0,clip.w));\n"
+    "  float height=smoothstep(0.045,0.42,lum);\n"
+    "#endif\n"
+    "  float h=height*rayRow.w*(1.0-smoothstep(6.0,12.0,clip.w));\n"
     "  vec3 delta=b2.xyz*(h*inversesqrt(max(0.0001,dot(b2.xyz,b2.xyz))));\n"
     "  b1.xyz+=delta;\n"
     "  gl_Position=clip+uintBitsToFloat(cb5[0])*delta.x+uintBitsToFloat(cb5[1])*delta.y+uintBitsToFloat(cb5[2])*delta.z;\n"
@@ -127,12 +142,17 @@ static const char relief[] =
     "  if(rayRow.w<=0.0) return;\n"
     "  vec3 z=vec3(gl_in[0].gl_Position.w,gl_in[1].gl_Position.w,gl_in[2].gl_Position.w);\n"
     "  if(all(greaterThanEqual(z,vec3(12))) || all(lessThanEqual(z,vec3(0)))) return;\n"
-    "  for(int x=0;x<5;x++){\n"
-    "    for(int y=0;y<5-x;y++){\n"
+    "#if SLOTS == 6\n"
+    "  int x=gl_InvocationID-1;\n"
+    "  {\n"
+    "#else\n"
+    "  for(int x=0;x<GRID;x++){\n"
+    "#endif\n"
+    "    for(int y=0;y<GRID-x;y++){\n"
     "      stoneVertex(x,y);\n"
     "      stoneVertex(x+1,y);\n"
     "    }\n"
-    "    stoneVertex(x,5-x);\n"
+    "    stoneVertex(x,GRID-x);\n"
     "    EndPrimitive();\n"
     "  }\n"
     "}\n";
@@ -144,6 +164,9 @@ static const char geometry[] =
     "#define SLOTS %d\n"
     "layout(triangles) in;\n"
     "#define STONE %d\n"
+    "#if SLOTS == 6 && STONE\n"
+    "layout(invocations=16) in;\n"
+    "#endif\n"
     "layout(triangle_strip,max_vertices=%d) out;\n"
     "layout(set=0,binding=23,std430) buffer Triangles { uint count; uint capacity; vec4 v[]; } dst;\n"
     "layout(location=6) in vec4 world[];\n"
@@ -175,6 +198,9 @@ static const char geometry[] =
     "}\n"
     "%s"
     "void main(){\n"
+    "#if SLOTS == 6 && STONE\n"
+    "  if(gl_InvocationID!=0){stonePatch();return;}\n"
+    "#endif\n"
     "  recordTriangle();\n"
     "  for(int i=0;i<3;i++){\n"
     "    gl_Position=gl_in[i].gl_Position;\n"
@@ -188,16 +214,16 @@ static const char geometry[] =
     "    EmitVertex();\n"
     "  }\n"
     "  EndPrimitive();\n"
-    "#if STONE\n"
+    "#if STONE && SLOTS == 4\n"
     "  stonePatch();\n"
     "#endif\n"
     "}\n";
 
 char *ray_capture_geometry(int slots, int stone) {
-    if (stone && (slots != 4 || (stone != 3 && stone != 5))) return NULL;
+    if (stone && !(slots == 6 && stone == 3) && !(slots == 4 && (stone == 3 || stone == 5))) return NULL;
     if (slots != 2 && slots != 4 && slots != 6) return NULL;
     size_t size = sizeof geometry + (stone ? sizeof relief : 0);
     char *result = malloc(size);
-    if (result) snprintf(result, size, geometry, slots, stone, stone ? 38 : 3, stone ? relief : "");
+    if (result) snprintf(result, size, geometry, slots, stone, stone ? (slots == 6 ? 31 : 38) : 3, stone ? relief : "");
     return result;
 }
