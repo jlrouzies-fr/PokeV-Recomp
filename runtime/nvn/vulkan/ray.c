@@ -1,0 +1,208 @@
+// Optional hardware ray query smoke test. Run once before the game starts.
+// Use the actual game's device, queue and shader compiler. No guest data.
+#include "vk.h"
+#include <string.h>
+
+typedef struct {
+    VkBuffer buffer;
+    VmaAllocation allocation;
+    VkDeviceAddress addr;
+    void *mapped;
+} RayBuffer;
+
+typedef struct {
+    RayBuffer storage, scratch;
+    VkAccelerationStructureKHR handle;
+} RayAccel;
+
+#define RAY_COMMANDS(X) X(vkGetBufferDeviceAddress) X(vkCreateAccelerationStructureKHR) \
+    X(vkDestroyAccelerationStructureKHR) X(vkGetAccelerationStructureDeviceAddressKHR) \
+    X(vkGetAccelerationStructureBuildSizesKHR) X(vkCmdBuildAccelerationStructuresKHR)
+#define DECLARE(fn) static PFN_##fn ray_##fn;
+RAY_COMMANDS(DECLARE)
+#undef DECLARE
+
+static bool ray_buffer(RayBuffer *buf, VkDeviceSize size, VkBufferUsageFlags usage, bool host) {
+    VkBufferCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
+        .usage = usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
+    VmaAllocationCreateInfo ai = {.usage = host ? VMA_MEMORY_USAGE_CPU_TO_GPU : VMA_MEMORY_USAGE_GPU_ONLY,
+        .flags = host ? VMA_ALLOCATION_CREATE_MAPPED_BIT : 0};
+    VmaAllocationInfo info;
+    if (vmaCreateBuffer(g_vk.vma, &ci, &ai, &buf->buffer, &buf->allocation, &info) != VK_SUCCESS) return false;
+    buf->mapped = info.pMappedData;
+    VkBufferDeviceAddressInfo addr = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buf->buffer};
+    buf->addr = ray_vkGetBufferDeviceAddress(g_vk.dev, &addr);
+    return buf->addr && (!host || buf->mapped);
+}
+
+static void ray_free(RayBuffer *b) {
+    if (b->buffer) vmaDestroyBuffer(g_vk.vma, b->buffer, b->allocation);
+}
+
+static void ray_drop(RayAccel *a) {
+    if (a->handle) ray_vkDestroyAccelerationStructureKHR(g_vk.dev, a->handle, NULL);
+    ray_free(&a->storage);
+    ray_free(&a->scratch);
+}
+
+static bool ray_build(VkCommandBuffer cmd, RayAccel *out, const VkAccelerationStructureGeometryKHR *geometry,
+                      uint32_t count, VkDeviceSize alignment) {
+    VkAccelerationStructureBuildGeometryInfoKHR build = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+        .type = geometry->geometryType == VK_GEOMETRY_TYPE_INSTANCES_KHR ?
+                VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+        .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR, .geometryCount = 1, .pGeometries = geometry};
+    VkAccelerationStructureBuildSizesInfoKHR size = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+    ray_vkGetAccelerationStructureBuildSizesKHR(g_vk.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                                                &build, &count, &size);
+    if (!ray_buffer(&out->storage, size.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false) ||
+        !ray_buffer(&out->scratch, size.buildScratchSize + alignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)) return false;
+    VkAccelerationStructureCreateInfoKHR ci = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+        .buffer = out->storage.buffer, .size = size.accelerationStructureSize, .type = build.type};
+    if (ray_vkCreateAccelerationStructureKHR(g_vk.dev, &ci, NULL, &out->handle) != VK_SUCCESS) return false;
+    build.dstAccelerationStructure = out->handle;
+    build.scratchData.deviceAddress = (out->scratch.addr + alignment - 1) & ~(alignment - 1);
+    VkAccelerationStructureBuildRangeInfoKHR range = {.primitiveCount = count};
+    const VkAccelerationStructureBuildRangeInfoKHR *ranges[] = {&range};
+    ray_vkCmdBuildAccelerationStructuresKHR(cmd, 1, &build, ranges);
+    VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+        .dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 1, &barrier, 0, NULL, 0, NULL);
+    return true;
+}
+
+static const char probe_shader[] =
+    "#version 460\n"
+    "#extension GL_EXT_ray_query : require\n"
+    "layout(local_size_x=2) in;\n"
+    "layout(set=0,binding=0) uniform accelerationStructureEXT scene;\n"
+    "layout(set=0,binding=1,std430) buffer Results { float distanceT[2]; };\n"
+    "void main(){\n"
+    "  uint i=gl_LocalInvocationID.x;\n"
+    "  rayQueryEXT q;\n"
+    "  rayQueryInitializeEXT(q,scene,gl_RayFlagsOpaqueEXT,255,vec3(float(i)*2.0,0,0),.001,vec3(0,0,1),10.0);\n"
+    "  while(rayQueryProceedEXT(q)){}\n"
+    "  distanceT[i]=rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionTriangleEXT\n"
+    "    ? rayQueryGetIntersectionTEXT(q,true) : -1.0;\n"
+    "}\n";
+
+bool vk_ray_probe(void) {
+    VkDevice dev = g_vk.dev;
+    bool ok = false;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    RayBuffer vertices = {0}, instances = {0}, result = {0};
+    RayAccel blas = {0}, tlas = {0};
+    VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkShaderModule shader = VK_NULL_HANDLE;
+#define LOAD(fn) ray_##fn = (PFN_##fn)vkGetDeviceProcAddr(dev, #fn); if (!ray_##fn) goto done;
+    RAY_COMMANDS(LOAD)
+#undef LOAD
+#define TRY(call) do { VkResult r = (call); if (r != VK_SUCCESS) { LOG("[ray] %s failed (%d)\n", #call, r); goto done; } } while (0)
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR prop = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+    VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &prop};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
+    VkDeviceSize alignment = prop.minAccelerationStructureScratchOffsetAlignment;
+    VkCommandBufferAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = g_vk.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    TRY(vkAllocateCommandBuffers(dev, &alloc, &cmd));
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    TRY(vkBeginCommandBuffer(cmd, &begin));
+    const float tri[] = {-1,-1,0, 1,-1,0, 0,1,0};
+    VkBufferUsageFlags input = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    if (!ray_buffer(&vertices, sizeof tri, input, true) ||
+        !ray_buffer(&instances, sizeof(VkAccelerationStructureInstanceKHR), input, true) ||
+        !ray_buffer(&result, 2 * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)) goto done;
+    // Reject stale readback memory if no invocation wrote the expected pair.
+    memset(result.mapped, 0, 2 * sizeof(float));
+    TRY(vmaFlushAllocation(g_vk.vma, result.allocation, 0, VK_WHOLE_SIZE));
+    memcpy(vertices.mapped, tri, sizeof tri);
+    TRY(vmaFlushAllocation(g_vk.vma, vertices.allocation, 0, VK_WHOLE_SIZE));
+    VkAccelerationStructureGeometryKHR triangles = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+        .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR, .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+        .geometry.triangles = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+            .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT, .vertexData.deviceAddress = vertices.addr,
+            .vertexStride = 3 * sizeof(float), .maxVertex = 2, .indexType = VK_INDEX_TYPE_NONE_KHR}};
+    if (!ray_build(cmd, &blas, &triangles, 1, alignment)) goto done;
+    VkAccelerationStructureDeviceAddressInfoKHR address = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, .accelerationStructure = blas.handle};
+    VkAccelerationStructureInstanceKHR instance = {
+        .transform.matrix = {{1,0,0,0},{0,1,0,0},{0,0,1,2}}, .mask = 255,
+        .accelerationStructureReference = ray_vkGetAccelerationStructureDeviceAddressKHR(dev, &address)};
+    if (!instance.accelerationStructureReference) goto done;
+    memcpy(instances.mapped, &instance, sizeof instance);
+    TRY(vmaFlushAllocation(g_vk.vma, instances.allocation, 0, VK_WHOLE_SIZE));
+    VkAccelerationStructureGeometryKHR scene = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+        .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+        .geometry.instances = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+            .data.deviceAddress = instances.addr}};
+    if (!ray_build(cmd, &tlas, &scene, 1, alignment)) goto done;
+    VkDescriptorType as = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, ssbo = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    VkDescriptorSetLayoutBinding bindings[] = {{0, as, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                                {1, ssbo, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 2, .pBindings = bindings};
+    TRY(vkCreateDescriptorSetLayout(dev, &li, NULL, &layout));
+    VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1, .pSetLayouts = &layout};
+    TRY(vkCreatePipelineLayout(dev, &pi, NULL, &pl));
+    shader = vk_compile_glsl(probe_shader, STAGE_COMPUTE, "ray probe");
+    if (!shader) goto done;
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = pl,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                  .module = shader, .pName = "main"}};
+    TRY(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipeline));
+    VkDescriptorPoolSize sizes[] = {{as, 1}, {ssbo, 1}};
+    VkDescriptorPoolCreateInfo poolinfo = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = sizes};
+    TRY(vkCreateDescriptorPool(dev, &poolinfo, NULL, &pool));
+    VkDescriptorSet ds;
+    VkDescriptorSetAllocateInfo di = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &layout};
+    TRY(vkAllocateDescriptorSets(dev, &di, &ds));
+    VkWriteDescriptorSetAccelerationStructureKHR acc = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+        .accelerationStructureCount = 1, .pAccelerationStructures = &tlas.handle};
+    VkDescriptorBufferInfo bi = {result.buffer, 0, 2 * sizeof(float)};
+    VkWriteDescriptorSet writes[] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .pNext = &acc, .descriptorType = as, .descriptorCount = 1},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 1, .descriptorType = ssbo,
+         .descriptorCount = 1, .pBufferInfo = &bi}};
+    vkUpdateDescriptorSets(dev, 2, writes, 0, NULL);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
+    vkCmdDispatch(cmd, 1, 1, 1);
+    VkMemoryBarrier read = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                            .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &read, 0, NULL, 0, NULL);
+    TRY(vkEndCommandBuffer(cmd));
+    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
+    TRY(vkQueueSubmit(g_vk.queue, 1, &submit, VK_NULL_HANDLE));
+    TRY(vkQueueWaitIdle(g_vk.queue));
+    TRY(vmaInvalidateAllocation(g_vk.vma, result.allocation, 0, VK_WHOLE_SIZE));
+    float *out = result.mapped;
+    ok = out[0] > 1.999f && out[0] < 2.001f && out[1] == -1;
+    LOG("[ray] probe hit=%.4f miss=%.4f %s\n", out[0], out[1], ok ? "PASS" : "FAIL");
+done:
+    if (cmd) vkFreeCommandBuffers(dev, g_vk.pool, 1, &cmd);
+    if (pool) vkDestroyDescriptorPool(dev, pool, NULL);
+    if (pipeline) vkDestroyPipeline(dev, pipeline, NULL);
+    if (shader) vkDestroyShaderModule(dev, shader, NULL);
+    if (pl) vkDestroyPipelineLayout(dev, pl, NULL);
+    if (layout) vkDestroyDescriptorSetLayout(dev, layout, NULL);
+    ray_drop(&tlas);
+    ray_drop(&blas);
+    ray_free(&result);
+    ray_free(&instances);
+    ray_free(&vertices);
+    if (!ok) LOG("[ray] probe failed, keeping raster lighting\n");
+    return ok;
+#undef TRY
+}

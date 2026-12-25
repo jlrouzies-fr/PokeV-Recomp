@@ -118,6 +118,7 @@ static inline void vkc_CmdSetPrimitiveRestartEnable(VkCommandBuffer cb, VkBool32
 #include "../nvn.h"
 #include "../maxwell/shader.h"
 
+bool vk_ray_probe(void);
 void vk_device_fault_report(void);
 void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);  // (the thread that records cb: the recorder)
 bool vk_checkpoints_on(void);
@@ -146,6 +147,7 @@ typedef struct {
     // LARECOMP_VK_GPL_PROBE=1 only (exec.c gpl_probe, measurement): VK_EXT_graphics_pipeline_library enabled
     bool gpl_probe;
     bool vs_layer;        // vertex shaders may choose the render target layer (shaderOutputLayer; else layer_gs.h)
+    bool ray_query;       // opt-in, verified at startup with a tiny GPU scene
     bool gs;              // geometry shaders
     bool map_placed, unmap_reserve;  // VK_EXT_map_memory_placed: driver memory mapped at a given address (exec.c guest_heap_dmabuf)
     bool ssbo_chunks;  // stores and atomics from fragment and vertex shaders (exec.c: the heap in chunks counts misses)
