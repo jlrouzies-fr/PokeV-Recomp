@@ -8,4 +8,6 @@ bool ray_mixed_pass(uint64_t hash);
 bool ray_solid_material(uint64_t albedo);
 int ray_capture_slots(uint64_t hash, uint32_t outputs);
 char *ray_capture_vertex(const char *source, int slots);
-char *ray_capture_geometry(int slots);
+int stone_slot(uint64_t hash);
+float stone_height(int slot, uint64_t albedo);
+char *ray_capture_geometry(int slots, int stone);

@@ -2326,6 +2326,7 @@ typedef struct {
     VkShaderModule vs, fs;
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
+    int stone;             // albedo slot for optional stone displacement
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     uint64_t shell_hash;     // only for opt-in surface shells, before prepared code is released
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
@@ -2392,7 +2393,7 @@ static VkPipelineLayout make_layout(Prog *p, int nsets, VkShaderStageFlags s0, V
     if (gm) p->set_layout[nsets++] = gmem_chunk_layout();
     // (lazy chunks, vertex / fragment: the storage buffers' chunks as push constants, shader.h GMEM_DIRECT_MAX)
     VkPushConstantRange gd = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16 * GMEM_DIRECT_MAX};
-    bool direct = gm && gc_lazy && s1 == VK_SHADER_STAGE_FRAGMENT_BIT;
+    bool direct = gm && gc_lazy && (s1 & VK_SHADER_STAGE_FRAGMENT_BIT);
     VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = (uint32_t)nsets,
                                      .pSetLayouts = p->set_layout, .pushConstantRangeCount = direct ? 1 : 0,
                                      .pPushConstantRanges = direct ? &gd : NULL};
@@ -2484,7 +2485,7 @@ static void compile_program(void *arg) {
     }
     if (p->capture_slots) {
         char *vs = ray_capture_vertex(p->vi->msl, p->capture_slots);
-        char *gs = ray_capture_geometry(p->capture_slots);
+        char *gs = ray_capture_geometry(p->capture_slots, p->stone);
         if (vs && gs) {
             sv = vk_glsl_to_spirv(vs, STAGE_VERTEX, "capture vs", &nv);
             if (sv) p->gs = vk_compile_glsl(gs, STAGE_GEOMETRY, "capture gs");
@@ -2498,6 +2499,7 @@ static void compile_program(void *arg) {
             free(sv);
             sv = NULL;
             p->capture_slots = 0;
+            p->stone = 0;
         }
     }
     if (!sv) {
@@ -2520,7 +2522,9 @@ static void compile_program(void *arg) {
     mark_dynamic(p);
     VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT;
     if (p->capture_slots) stages |= VK_SHADER_STAGE_GEOMETRY_BIT;
-    p->layout = make_layout(p, 2, stages, VK_SHADER_STAGE_FRAGMENT_BIT);
+    VkShaderStageFlags materials = VK_SHADER_STAGE_FRAGMENT_BIT;
+    if (p->stone) materials |= VK_SHADER_STAGE_GEOMETRY_BIT;
+    p->layout = make_layout(p, 2, stages, materials);
     atomic_fetch_add(&stat_compiles, 1);
     if (!p->vs || !p->fs) LOG("[shader] vs/fs %llx %llx: shader module creation failed\n", (unsigned long long)p->code[0], (unsigned long long)p->code[1]);
     atomic_fetch_add(&builds_done, 1);
@@ -2670,6 +2674,13 @@ static bool translate_program_now(Prog *p) {
         if (capture && !strstr(p->fi->msl, "discard")) {
             p->capture_slots = ray_capture_slots(hash, p->vi->out_mask);
             p->capture_mixed = ray_mixed_pass(hash);
+            const char *relief = ENV("LARECOMP_STONE_RELIEF");
+            int slot = stone_slot(hash);
+            if (p->capture_slots == 4 && slot && relief && atoi(relief) && p->fi->ntex > slot &&
+                strstr(p->fi->msl, "binding = 8) uniform CB8") &&
+                strstr(p->fi->msl, slot == 3 ? "binding = 35) uniform sampler2D t3;" :
+                                               "binding = 37) uniform sampler2D t5;"))
+                p->stone = slot;
         }
     }
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
@@ -8851,7 +8862,19 @@ static void draw_(CmdRec *r, bool indexed) {
         const TexBackend *b = tex ? tex->backend : NULL;
         if (b) coat_row[2] = fur_length(b->data_hash);
     }
-    bool shell_depth = pr->shell_hash && pr->gs && (!coat || coat_row[2] > 0) &&
+    float capture_row[4] = {1, 1, 0, 0};
+    if (pr->stone && pr->gs && st.rt.ncolor >= 4) {
+        NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[pr->stone]);
+        const TexBackend *b = tex ? tex->backend : NULL;
+        if (b) capture_row[3] = stone_height(pr->stone, b->data_hash);
+        if (capture_row[3] > 0) {
+            static atomic_bool seen[6];
+            if (!atomic_load(&seen[pr->stone]) && !atomic_exchange(&seen[pr->stone], true))
+                LOG("[stone] relief draw %016llx, max %.1f mm\n",
+                    (unsigned long long)b->data_hash, capture_row[3] * 1000);
+        }
+    }
+    bool shell_depth = (capture_row[3] > 0 || (pr->shell_hash && pr->gs && (!coat || coat_row[2] > 0))) &&
                        st.ds[0] && compare_fn(st.ds[2]) == VK_COMPARE_OP_EQUAL;
     if (st.rt.depth && (shell_depth || (st.ds[0] && st.ds[1]) || draw_writes_stencil())) snapshots_invalidate(st.rt.depth);
     snap_reason = "draw-colorwrite";
@@ -9112,7 +9135,6 @@ static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_dyn += SDL_GetTicksNS() - prof_td_;
     PROF_T0();
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
-    float capture_row[4] = {1, 1, 0, 0};
     if (pr->capture_slots && st.rt.ncolor >= 4 && vk_ray_capture_due(vk_frame_counter() + 1)) {
         if (!pr->capture_mixed) capture_row[2] = 1;
         else if (pr->fi->ntex > 2) {

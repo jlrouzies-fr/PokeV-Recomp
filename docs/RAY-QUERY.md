@@ -84,3 +84,17 @@ To check a camera-turn test, run `python tools/test_ray_ao.py --log
 path/to/stderr.log` on the log from a complete strict validation run
 with automatic refresh. The check requires multiple published scenes,
 active AO and no truncated captures.
+
+## Experimental stone relief
+
+Set `LARECOMP_STONE_RELIEF=1` alongside the ray capture options above.
+On supported paving and exterior stone materials the geometry stage emits
+25 subtriangles per nearby triangle, sampling the diffuse texture at mip 2
+with the material UV transform. Light areas rise up to 16 mm on paving
+and 12 mm on walls. Displacement fades between 6 and 12 units of camera
+depth. The log reports the first matching draw per material slot.
+
+Brightness approximates height, so painted details may appear raised.
+The original face covers gaps and remains the ray acceleration geometry.
+The original normal maps still drive shading. This option is off by default.
+Run python tools/test_ray_capture.py to validate the shader variants.

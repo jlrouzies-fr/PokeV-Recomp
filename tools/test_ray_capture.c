@@ -56,10 +56,19 @@ int main(void) {
     assert(!ray_solid_material(0xcf607a223af291ddull));
     assert(!ray_capture_vertex(vert,6));
     assert(!ray_capture_vertex(NULL,4));
-    assert(!ray_capture_geometry(7));
-    char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4), ray_capture_geometry(6)};
-    const char *paths[] = {"test.vert","four.geom","six.geom"};
-    for (int i=0;i<3;i++) {
+    assert(!ray_capture_geometry(7,0));
+    assert(stone_slot(0xc379d7e56be71f36ull)==3);
+    assert(stone_slot(0x9be7c13124892d4full)==5);
+    assert(stone_slot(0)==0);
+    assert(stone_height(3,0xaccd52c92c1bfb3cull)>0);
+    assert(stone_height(5,0xe8527beec660be1eull)>0);
+    assert(stone_height(5,0xaccd52c92c1bfb3cull)==0);
+    assert(!ray_capture_geometry(6,3));
+    assert(!ray_capture_geometry(4,4));
+    char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
+                       ray_capture_geometry(4,3), ray_capture_geometry(4,5)};
+    const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom"};
+    for (int i=0;i<5;i++) {
         FILE *f=fopen(paths[i],"wb");
         assert(sources[i] && f && fputs(sources[i],f)>=0);
         fclose(f);
