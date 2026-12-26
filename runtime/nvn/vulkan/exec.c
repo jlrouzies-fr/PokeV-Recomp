@@ -12067,6 +12067,7 @@ static void ssgi_apply(TexBackend *tb) {
         VkImageView src[5] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params};
         int saved = post_nearest_count;
         post_nearest_count = 2;
+        if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) vk_ray_remember_color(gtao.depth,ssgi.albedo,pc);
         bool temporal = gtao_env("LARECOMP_WORLD_TEMPORAL",1) != 0;
         uint64_t frame = vk_frame_counter();
         float strength = world_pc[27];

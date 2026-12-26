@@ -1,6 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <vulkan/vulkan.h>
+void vk_ray_remember_color(VkImageView dep,VkImageView albedo,const float *inverse);
 
 extern bool vk_ray_sun, vk_ray_ao;
 

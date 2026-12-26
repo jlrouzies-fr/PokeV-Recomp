@@ -188,9 +188,15 @@ builds. It stores actual triangle positions, cutout coverage and color.
 The key combines vertex buffer, material, instance, primitive and a 4 m
 world cell. Geometry shaders claim a slot and publish the current source
 index. After a barrier a compute dispatch refreshes each occupied slot
-or emits its absent triangle into a separate three-million-primitive
+or emits its absent offscreen triangle into a separate three-million-primitive
 region before the BLAS build. The current frame always takes priority.
-Actor and cascade draws do not populate history. A reset, missing build
+Actor and cascade draws do not populate history. Fully in-view stale
+triangles are excluded immediately and retired after 16 missed builds.
+This avoids overlaying an older LOD or wind pose on a live surface.
+After the primary pass, a compute shader projects the center of each fresh
+cached triangle. When the measured depth matches it stores linear diffuse
+color for later offscreen bounce hits. The albedo counters give the number
+of refreshed samples and the number reused by retained triangles. A reset, missing build
 or scene without cascade draws clears stale entries. The table is finite.
 Index misses and retained counts are logged alongside capture statistics.
 Wind and LOD changes can leave old silhouettes. The cache cannot supply
@@ -204,8 +210,10 @@ shadow image are not inputs to those rays.
 The half-size GI pass samples cosine-weighted paths, testing visibility
 to the sun at secondary hits. It uses depth-verified G-buffer colors,
 then per-triangle material samples when available and a neutral fallback.
-It approximates sky fill and does not replace the original material BRDF
-or environment probes. Distance-weighted occlusion comes from first hits.
+A diffuse path that escapes after a surface hit samples an approximate sky
+gradient, scaled by sun power. The last bounce also checks sky visibility.
+The renderer keeps the original material BRDF
+and environment probes. Distance-weighted occlusion comes from first hits.
 A two-scale depth and normal filter precedes temporal reprojection.
 Each frame rotates the path sequence. Reprojection rejects inconsistent
 depth and normals, clamps to the current neighborhood and resets on
@@ -219,7 +227,8 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_WEATHER` | 1 | Attenuate sunlight under moving clouds |
 | `LARECOMP_WORLD_TEMPORAL` | 1 | Reproject diffuse lighting and proximity occlusion |
 | `LARECOMP_WORLD_RAYS` | 8 | Sun samples per visibility pixel, 1–32 |
-| `LARECOMP_SUN_RADIUS` | 0.016 | Sun disk radius as a slope |
+| `LARECOMP_WORLD_COLOR_CACHE` | 1 | Save verified diffuse albedo for offscreen hits |
+| `LARECOMP_SUN_RADIUS` | 0.005 | Sun disk radius as a slope |
 | `LARECOMP_WORLD_PATHS` | 6 | Diffuse paths per GI pixel, 1–24 |
 | `LARECOMP_WORLD_BOUNCES` | 2 | Secondary surfaces per path, 1–3 |
 | `LARECOMP_WORLD_GI` | 0.7 | Indirect diffuse contribution |
@@ -236,6 +245,14 @@ after the switch. Run these checks with glslc and spirv-val on PATH.
     python tools/test_ray_capture.py
     python tools/test_ray_sun.py
     python tools/test_ray_world.py --log path/to/test.log
+
+For a retention test, enable world mode before turning the camera. Set
+`LARECOMP_HISTORY_COMPARE=1` and pick a nonzero `LARECOMP_SUN_DUMP` frame
+after the turn. The diagnostic retraces the same rays while skipping only
+the retained primitive range and saves `build/current.png`. Compare with
+`build/sun.png`. Run the world test with `--history` for a known view
+where offscreen casters affect the mask. It checks visibility is monotonic
+and that the cache contributed, with no sampled table misses or overflow.
 
 The test targets an outdoor save with water, actors, grass and sunlight.
 It cannot prove coverage of every map or shader. Camera and cascade

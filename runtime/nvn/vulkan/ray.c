@@ -461,7 +461,9 @@ static struct {
     World scene;
     RayBuffer instance, stats, index, history;
     VkPipelineLayout layout;
-    VkPipeline resolve;
+    VkPipeline resolve,color;
+    VkPipelineLayout color_layout;
+    VkDescriptorSetLayout colors;
     bool retain;
     float eye[4],inverse[16];
     uint64_t seq, sampled;
@@ -514,7 +516,7 @@ static const char history_source[] =
     "    }\n"
     "    if(fresh){\n"
     "        for(uint i=0;i<3;i++)cache.v[3u*slot+i]=mesh.v[from+i];\n"
-    "        table.v[slot]=uvec4(entry.x,0,0,0);\n"
+    "        table.v[slot]=uvec4(entry.x,0,0,entry.w);\n"
     "    }else{\n"
     "        table.v[slot].z++;\n"
     "        mat4 vp=inverse(pc.invVP);\n"
@@ -529,9 +531,86 @@ static const char history_source[] =
     "        }\n"
     "        uint dst=atomicAdd(mesh.stats[11],1u);\n"
     "        if(dst>=pc.capacity)return;\n"
+    "        if(entry.w!=0u){\n"
+    "            cache.v[from].w=(cache.v[from].w&0xff000000u)|(entry.w&0xffffffu);\n"
+    "            atomicAdd(table.v[gl_NumWorkGroups.x*128u].y,1u);\n"
+    "        }\n"
     "        for(uint i=0;i<3;i++)mesh.v[3u*(pc.first+dst)+i]=cache.v[from+i];\n"
     "    }\n"
     "}\n";
+
+static const char color_source[] =
+    "#version 460\n"
+    "#extension GL_EXT_buffer_reference2 : require\n"
+    "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+    "layout(local_size_x=128) in;\n"
+    "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
+    "layout(push_constant) uniform Params {uvec2 indexTable,history; mat4 invVP;} pc;\n"
+    "layout(binding=0) uniform sampler2D dep;\n"
+    "layout(binding=1) uniform sampler2D albedo;\n"
+    "void main(){\n"
+    "    uint slot=gl_GlobalInvocationID.x;\n"
+    "    Data table=Data(pc.indexTable);\n"
+    "    uvec4 entry=table.v[slot];\n"
+    "    if(entry.x==0u||entry.z!=0u)return;\n"
+    "    Data cache=Data(pc.history);\n"
+    "    vec3 center=vec3(0);\n"
+    "    for(uint i=0;i<3;i++)center+=uintBitsToFloat(cache.v[3u*slot+i].xyz)/3.;\n"
+    "    vec4 clip=inverse(pc.invVP)*vec4(center,1.);\n"
+    "    if(clip.w<=0.||any(greaterThanEqual(abs(clip.xy),vec2(clip.w))))return;\n"
+    "    vec2 uv=clip.xy/clip.w*vec2(.5,-.5)+.5;\n"
+    "    ivec2 pixel=ivec2(uv*vec2(textureSize(dep,0)));\n"
+    "    float z=texelFetch(dep,pixel,0).r;\n"
+    "    vec4 h=pc.invVP*vec4(clip.xy/clip.w,z,1.);\n"
+    "    if(z<=0.||abs(h.w)<1e-6||distance(h.xyz/h.w,center)>.012+.001*clip.w)return;\n"
+    "    vec3 rho=texelFetch(albedo,pixel,0).rgb;\n"
+    "    table.v[slot].w=packUnorm4x8(vec4(rho,1.));\n"
+    "    atomicAdd(table.v[gl_NumWorkGroups.x*128u].x,1u);\n"
+    "}\n";
+
+static bool color_init(VkDevice dev) {
+    VkDescriptorSetLayoutBinding bindings[2];
+    for (int i=0;i<2;i++) bindings[i]=(VkDescriptorSetLayoutBinding){
+        i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
+    VkDescriptorSetLayoutCreateInfo di={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount=2,.pBindings=bindings};
+    if (vkCreateDescriptorSetLayout(dev,&di,NULL,&live.colors)!=VK_SUCCESS) return false;
+    VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,80};
+    VkPipelineLayoutCreateInfo li={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount=1,.pSetLayouts=&live.colors,.pushConstantRangeCount=1,.pPushConstantRanges=&range};
+    if (vkCreatePipelineLayout(dev,&li,NULL,&live.color_layout)!=VK_SUCCESS) return false;
+    VkShaderModule shader=vk_compile_glsl(color_source,STAGE_COMPUTE,"world albedo");
+    if (!shader) return false;
+    VkComputePipelineCreateInfo ci={.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,.layout=live.color_layout,
+        .stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_COMPUTE_BIT,
+                .module=shader,.pName="main"}};
+    VkResult r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,NULL,&live.color);
+    vkDestroyShaderModule(dev,shader,NULL);
+    return r==VK_SUCCESS;
+}
+
+// Read only the G-buffer, before post processing. Store the validated
+// intrinsic color for a future frame, never illuminated screen color.
+void vk_ray_remember_color(VkImageView dep,VkImageView albedo,const float *inverse) {
+    if (!live.built || !live.retain || !dep || !albedo) return;
+    VkCommandBuffer cmd=vk_cmd();
+    vk_full_barrier(cmd);
+    VkDescriptorSet ds=vk_alloc_set(live.colors);
+    VkWriteDescriptorSet writes[2];
+    VkDescriptorImageInfo views[2];
+    for (int i=0;i<2;i++) {
+        views[i]=(VkDescriptorImageInfo){vk_default_sampler(false),i?albedo:dep,VK_IMAGE_LAYOUT_GENERAL};
+        writes[i]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=ds,.dstBinding=i,
+            .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&views[i]};
+    }
+    rec_UpdateDescriptorSets(2,writes);
+    struct { VkDeviceAddress index,history;float inv[16]; } pc={live.index.addr,live.history.addr,{0}};
+    memcpy(pc.inv,inverse,sizeof pc.inv);
+    rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color);
+    rec_CmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color_layout,0,1,&ds,0,NULL);
+    rec_CmdPushConstants(cmd,live.color_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof pc,&pc);
+    rec_CmdDispatch(cmd,HISTORY_SLOTS/128,1,1);
+}
 
 static bool history_init(VkDevice dev) {
     VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
@@ -546,7 +625,8 @@ static bool history_init(VkDevice dev) {
     VkResult r = vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,NULL,&live.resolve);
     vkDestroyShaderModule(dev,shader,NULL);
     return r==VK_SUCCESS &&
-        ray_buffer(&live.index, HISTORY_SLOTS*16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT, false) &&
+        color_init(dev) &&
+        ray_buffer(&live.index, HISTORY_SLOTS*16+16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
         ray_buffer(&live.history, HISTORY_SLOTS*TRI_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
 }
 
@@ -579,7 +659,7 @@ static bool world_init(void) {
     uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
     if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) ||
-        !ray_buffer(&live.stats, WORLD_HEADER, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
+        !ray_buffer(&live.stats, WORLD_HEADER+16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
         !ray_buffer(&live.instance, sizeof(VkAccelerationStructureInstanceKHR), input, true)) goto fail;
     // A water surface is submitted after lighting. Keep its vertices for the
     // next build only. A map/reset starts with an inactive tail, and fewer
@@ -596,6 +676,7 @@ static bool world_init(void) {
         vkBeginCommandBuffer(live.clear, &begin) != VK_SUCCESS) goto fail;
     world_sync(live.clear);
     uint32_t header[WORLD_HEADER/4] = {0, WORLD_MAX-WATER_MAX, [12] = WATER_MAX, [14] = live.retain ? HISTORY_SLOTS-1 : 0};
+    if (live.retain) vkCmdFillBuffer(live.clear,live.index.buffer,HISTORY_SLOTS*16,16,0);
     memcpy(header+10,&live.index.addr,sizeof live.index.addr);
     if (live.retain) vkCmdFillBuffer(live.clear,capture.buffer,late+water_bytes,HISTORY_MAX*TRI_BYTES,0x7fc00000);
     vkCmdUpdateBuffer(live.clear, capture.buffer, 0, sizeof header, header);
@@ -624,6 +705,9 @@ fail:
     ray_free(&live.stats);
     ray_free(&live.index);
     ray_free(&live.history);
+    vkDestroyPipeline(dev,live.color,NULL);
+    vkDestroyPipelineLayout(dev,live.color_layout,NULL);
+    vkDestroyDescriptorSetLayout(dev,live.colors,NULL);
     vkDestroyPipeline(dev,live.resolve,NULL);
     vkDestroyPipelineLayout(dev,live.layout,NULL);
     ray_free(&capture);
@@ -653,8 +737,9 @@ static uint64_t world_build(const float *camera) {
 
 static void world_present(uint64_t frame) {
     if (live.seq && vk_completed_seq() >= live.seq) {
-        if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, WORLD_HEADER) == VK_SUCCESS) {
+        if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, WORLD_HEADER+16) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
+            if (live.retain) LOG("[world] albedo refreshed %u retained %u\n",p[16],p[17]);
             if (live.retain) LOG("[world] retained %u/%u index-misses %u%s\n",p[13],HISTORY_MAX,p[9],p[13]>HISTORY_MAX ? " OVERFLOW":"");
             LOG("[world] frame %llu triangles %u/%u terrain %u foliage %u other %u cascade %u grass %u actors %u water-next %u/%u%s\n",
                 (unsigned long long)live.sampled, p[0], p[1], p[2], p[3], p[4], p[5], p[7], p[8], p[6], p[12], p[0]>p[1] || p[6]>p[12] ? " OVERFLOW" : "");
@@ -667,6 +752,10 @@ static void world_present(uint64_t frame) {
         vk_full_barrier(vk_cmd());
         VkBufferCopy region = {0, 0, WORLD_HEADER};
         rec_CmdCopyBuffer(vk_cmd(), capture.buffer, live.stats.buffer, 1, &region);
+        if (live.retain) {
+            VkBufferCopy counters={HISTORY_SLOTS*16,WORLD_HEADER,16};
+            rec_CmdCopyBuffer(vk_cmd(), live.index.buffer, live.stats.buffer, 1, &counters);
+        }
         live.seq = vk_pending_seq();
         live.sampled = frame;
     }
