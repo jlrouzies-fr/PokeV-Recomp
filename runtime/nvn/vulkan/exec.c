@@ -2328,7 +2328,7 @@ typedef struct {
     VkShaderModule gs;       // layered drawing without shaderOutputLayer (layer_gs.h); or NULL
     bool capture_mixed;   // only allow known opaque materials on mixed passes
     int stone;             // albedo slot for optional stone displacement
-    bool world_point, world_inline;
+    bool world_point, world_inline, world_probe;
     int world_kind, world_cutout;
     int capture_slots;    // diagnostic world triangle capture, zero on normal pipelines
     bool canopy;
@@ -2516,6 +2516,16 @@ static void compile_program(void *arg) {
         free(eye);
         p->starter_eyes = sf != NULL;
         if (p->starter_eyes) LOG("[fur] iris shader enabled\n");
+        if (sv && !sf && p->world_probe) {
+            char *base = p->world_inline ? world_inline_sun(p->fi->msl) : NULL;
+            char *shader = p->world_inline && !base ? NULL :
+                world_diffuse_probe(base ? base : p->fi->msl,p->world_inline);
+            if (shader) sf = vk_glsl_to_spirv(shader, STAGE_FRAGMENT, "world diffuse", &nf);
+            free(shader);
+            free(base);
+            p->world_probe = sf != NULL;
+            LOG("[world] diffuse probe control %s\n",sf ? "enabled" : "unavailable");
+        }
         if (sv && !sf && p->world_inline) {
             char *shader = world_inline_sun(p->fi->msl);
             if (shader) sf = vk_glsl_to_spirv(shader, STAGE_FRAGMENT, "inline sunlight", &nf);
@@ -2720,9 +2730,10 @@ static bool translate_program_now(Prog *p) {
                 p->stone = slot;
         }
     }
-    if (vk_ray_world && p->fi->ntex==16 && p->code[1] && p->cmax[1]>=0x230) {
+    if (vk_ray_world && (p->fi->ntex==16 || p->fi->ntex==14) && p->code[1] && p->cmax[1]>=0x230) {
         uint64_t hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
-        p->world_inline = hash==0x7219c78ab8093a5aull;
+        p->world_inline = p->fi->ntex==16 && hash==0x7219c78ab8093a5aull;
+        p->world_probe = p->world_inline || (p->fi->ntex==14 && hash==0xaa68a5939321c84aull);
     }
     if (vk_ray_world && !p->vi->writes_layer && p->vi->out_mask < 256 && strstr(p->vi->msl, "cb5[0]") && p->code[1]) {
         uint64_t hash = p->cmax[1] < 0x230 ? 0 :
@@ -7344,6 +7355,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 // dyn / ndyn: the set's dynamic offsets are appended at dyn[*ndyn] (binding order, as vkCmdBindDescriptorSets takes
 // them); NULL for programs without dynamic buffers (compute).
 static VkImageView sun_mask;
+static float world_sky_mix;
 static _Thread_local uint64_t point_scene[2];
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
@@ -7423,9 +7435,10 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 rs[1 + t][0] = tex_sc[sg][t][0]; rs[1 + t][1] = tex_sc[sg][t][1]; rs[1 + t][2] = tex_fr[sg][t][0]; rs[1 + t][3] = tex_fr[sg][t][1];
             }
             int nt = si->ntex < 64 ? si->ntex : 64;
-            if (stage == 1 && p->world_inline) {
-                memset(rs[17],0,sizeof rs[17]);
-                rs[17][0] = pre_ii && sun_mask && pre_ii[8].imageView == sun_mask;
+            if (stage == 1 && (p->world_inline || p->world_probe)) {
+                memset(rs+nt+1,0,(17-nt)*sizeof rs[0]);
+                rs[17][0] = pre_ii && sun_mask && pre_ii[p->world_inline ? 8 : 7].imageView == sun_mask;
+                rs[17][1] = rs[17][0] && p->world_probe ? world_sky_mix : 0;
                 nt=17;
             }
             if (stage == 1 && p->world_point) {
@@ -11679,11 +11692,20 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     post_nearest_count=3;
     const float *saved=post_pc_big;
     if (vk_ray_world) {
-        TexBackend *params=post_image_f(26,4,1,VK_FORMAT_R32G32B32A32_SFLOAT);
-        float none[32]={0};
+        TexBackend *params=post_image_f(26,8,1,VK_FORMAT_R32G32B32A32_SFLOAT);
+        float params_pc[32]={0};
         bool valid=atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
-        none[12]=atmosphere.rows[12]=(float)vk_ray_history_first();
-        post_pc_big=valid ? atmosphere.rows : none;
+        if (valid) memcpy(params_pc,atmosphere.rows,12*sizeof(float));
+        params_pc[12]=(float)vk_ray_history_first();
+        bool sky_active=pr->world_probe && (double)frame>=gtao_env("LARECOMP_WORLD_SKY_FROM",0);
+        world_sky_mix=sky_active ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_SKY",0.f))) : 0.f;
+        params_pc[13]=world_sky_mix;
+        // Project secondary hits relative to the camera. Avoid cancellation
+        // at large world coordinates and a matrix inverse per GI fragment.
+        float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc[16],pc[17],pc[18],1};
+        if (!ray_clip_transform(params_pc+16,pc,to_world))
+            memset(params_pc+16,0,16*sizeof(float)); // use cached albedo only
+        post_pc_big=params_pc;
         if (valid) in[3]=atmosphere.map;
         else atmosphere.map=normal;
         post_pass(vk_cmd(),"world_weather.frag",NULL,0,params,NULL,false);
@@ -12098,10 +12120,10 @@ static void ssgi_apply(TexBackend *tb) {
             // A gap or resolution change seeds the new history from this frame.
             static uint64_t last;
             static uint32_t width,height;
-            static float previous[16], eye[3];
+            static float previous[16], eye[3], previous_sky;
             float reprojection[32]={0};
             float dx=pc[16]-eye[0], dy=pc[17]-eye[1], dz=pc[18]-eye[2];
-            bool valid=last==frame && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
+            bool valid=last==frame && previous_sky==world_sky_mix && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
                        ray_clip_transform(reprojection,previous,pc);
             reprojection[16]=(float)w;
             reprojection[17]=(float)h;
@@ -12114,12 +12136,14 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"world_temporal.frag",history,4,out,NULL,false);
             memcpy(previous,pc,sizeof previous);
             memcpy(eye,pc+16,sizeof eye);
-            last=frame+1; width=w; height=h;
+            last=frame+1; width=w; height=h; previous_sky=world_sky_mix;
             raw=out;
             post_pc_big=pc;
         }
         pc[21]=strength;
-        pc[22]=gtao_env("LARECOMP_WORLD_OCCLUSION",.74f);
+        // Traced sky visibility already accounts for blocked directions.
+        // Fade the legacy ambient occlusion multiplier with the probe.
+        pc[22]=gtao_env("LARECOMP_WORLD_OCCLUSION",.74f)*(1.f-world_sky_mix);
         pc[26]=tb->width;
         pc[27]=tb->height;
         pc[30]=gtao_env("LARECOMP_WORLD_DEBUG",0);

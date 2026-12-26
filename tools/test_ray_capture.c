@@ -2,6 +2,7 @@
 #include "nvn/vulkan/ray_view.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 
 static void test_reprojection(void) {
@@ -131,6 +132,21 @@ int main(void) {
         "if (!p6) {\n    tgt = 6768u;\n}\n"
         "if (tgt == 6768u) c0=vec4(uintBitsToFloat(r34));}\n";
     assert(!world_inline_sun(NULL) && !world_inline_sun(light));
+    static const char diffuse[] =
+        "#version 460\n"
+        "layout(set=1,binding=18) uniform Scale {vec4 rscale[65];};\n"
+        "layout(set=1,binding=41) uniform samplerCube t9;\n"
+        "layout(set=1,binding=42) uniform samplerCube t10;\n"
+        "layout(location=0) out vec4 c0;\n"
+        "void main(){vec4 t = textureLod(t9, vec3(0,1,0), 0.0f);\n"
+        "c0=t+textureLod(t10, vec3(1,0,0), 1.0f);}\n";
+    assert(!world_diffuse_probe(NULL,false) && !world_diffuse_probe(variant,true));
+    assert(!world_diffuse_probe(diffuse,true));
+    assert(!world_diffuse_probe("uniform samplerCube t9; vec4 rscale[65];"
+        "vec4 t = textureLod(t9, n, 0.0f); vec4 t = textureLod(t9, n, 0.0f);",false));
+    char *probe=world_diffuse_probe(diffuse,false);
+    assert(probe && strstr(probe,"t.rgb *= 1.0-rscale[17].y;"));
+    assert(strstr(probe,"c0=t+textureLod(t10, vec3(1,0,0), 1.0f);"));
     char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
                        ray_capture_geometry(4,3), ray_capture_geometry(4,5),
                        ray_capture_vertex(ground,2), ray_capture_geometry(2,0), ray_capture_geometry(6,3),
@@ -138,11 +154,11 @@ int main(void) {
                        world_vertex(vert,false), world_vertex(ground,true),
                        world_geometry(0x3d,2,0), world_geometry(0xff,1,1),
                        world_geometry(3,3,1), world_geometry(15,1,6),
-                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant)};
+                       world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant),probe};
     const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom","branch.geom","canopy.geom",
                           "world.vert","world_ground.vert","world_sparse.geom","world_grass.geom",
                           "world_cascade.geom","world_canopy.geom",
-                          "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag","world_inline.frag"};
+                          "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag","world_inline.frag","world_diffuse.frag"};
     for (size_t i=0;i<sizeof paths/sizeof paths[0];i++) {
         FILE *f=fopen(paths[i],"wb");
         assert(sources[i] && f && fputs(sources[i],f)>=0);

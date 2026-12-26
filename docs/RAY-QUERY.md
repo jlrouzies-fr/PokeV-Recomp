@@ -212,8 +212,16 @@ to the sun at secondary hits. It uses depth-verified G-buffer colors,
 then per-triangle material samples when available and a neutral fallback.
 A diffuse path that escapes after a surface hit samples an approximate sky
 gradient, scaled by sun power. The last bounce also checks sky visibility.
-The renderer keeps the original material BRDF
-and environment probes. Distance-weighted occlusion comes from first hits.
+The renderer keeps the original material BRDF and specular probe. By
+default it also keeps the diffuse environment probe. On the two verified
+outdoor variants, the optional traced sky replaces a fraction of that
+diffuse lookup with cosine-weighted rays that escape into the upper
+hemisphere. It uses a daylight-dependent gradient, not the rendered clouds
+or an HDR sky capture. It also lights secondary hits. At full replacement
+the first-hit occlusion multiplier fades out to avoid darkening already
+occluded surfaces twice. Changing the mix discards temporal history.
+The sky contribution shares the diffuse GI gain. A camera-relative matrix
+computed on the CPU projects bounce hits for material lookup.
 The spatial filter and full-resolution reconstruction share the temporal
 pass's surface metadata, including octahedral normals, depth and diffuse
 brightness. Reconstruction uses the actual sample position (full-size
@@ -242,6 +250,8 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_BOUNCES` | 2 | Secondary surfaces per path, 1–3 |
 | `LARECOMP_WORLD_GI` | 0.7 | Indirect diffuse contribution |
 | `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
+| `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
+| `LARECOMP_WORLD_SKY_FROM` | 0 | First frame for the sky replacement, for controlled comparisons |
 | `LARECOMP_WORLD_BALANCE` | 0 | With a sun dump, write the lighting contributions to `build/balance.png` |
 | `LARECOMP_WORLD_DEBUG` | 0 | 1 shows indirect light, 2 shows visibility from occlusion |
 
@@ -249,7 +259,7 @@ For outdoor validation enable Vulkan validation, set `LARECOMP_SUN_FROM`
 to a frame after loading and `LARECOMP_SUN_DUMP` to a later frame.
 
 The optional balance image stores linear fractions as UNORM8. Blue marks
-geometry. Red is the diffuse bounce share of the composite luminance, and
+geometry. Red is the traced diffuse share (including any traced sky) of the composite luminance, and
 green is the fraction of existing light removed by occlusion. For red below
 one, the relative luminance change from the GI pass is approximately
 `(red - green) / (1 - red)`. This measures the deferred buffer before tone

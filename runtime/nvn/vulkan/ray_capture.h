@@ -15,4 +15,5 @@ char *ray_capture_geometry(int slots, int stone);
 char *world_vertex(const char *source, bool terrain);
 char *world_geometry(uint32_t outputs, int kind, int cutout);
 char *world_point(const char *source);
+char *world_diffuse_probe(const char *source, bool inline_sun);
 char *world_inline_sun(const char *source);

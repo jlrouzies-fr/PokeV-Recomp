@@ -481,6 +481,26 @@ char *world_point(const char *source) {
 // depth, not visibility. Only for the matched program, replace that block
 // with a read from t8 and take its normal no-cascade continuation. The
 // extra scale row is zero unless the draw actually bound a new mask.
+// Only attenuate the normal-indexed diffuse cube. The adjacent roughness-
+// dependent reflection probe and all direct lighting remain untouched.
+char *world_diffuse_probe(const char *source, bool inline_sun) {
+    const char *lookup = inline_sun ? "vec4 t = textureLod(t13," : "vec4 t = textureLod(t9,";
+    const char *decl = inline_sun ? "uniform samplerCube t13;" : "uniform samplerCube t9;";
+    if (!source || !strstr(source,decl) || !strstr(source,"vec4 rscale[65]")) return NULL;
+    const char *begin = strstr(source,lookup);
+    if (!begin || strstr(begin+1,lookup)) return NULL;
+    const char *end = strchr(begin,';');
+    if (!end || end-begin>160 || !strstr(begin,", 0.0f);") || strstr(begin,", 0.0f);")+7!=end) return NULL;
+    static const char code[] = " t.rgb *= 1.0-rscale[17].y;";
+    char *result=malloc(strlen(source)+sizeof code);
+    if (!result) return NULL;
+    size_t n=(size_t)(end+1-source);
+    memcpy(result,source,n);
+    memcpy(result+n,code,sizeof code-1);
+    strcpy(result+n+sizeof code-1,end+1);
+    return result;
+}
+
 char *world_inline_sun(const char *source) {
     const char *entry = "if (!p6) {\n    tgt = 6768u;";
     if (!source || !strstr(source,"vec4 rscale[65]") || !strstr(source,"uniform sampler2D t8;") ||

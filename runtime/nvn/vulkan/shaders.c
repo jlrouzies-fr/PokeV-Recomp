@@ -296,7 +296,7 @@ static const char *builtin_src(const char *name, int *stage) {
         *stage = STAGE_FRAGMENT;
         return
             "#version 460\n"
-            "layout(push_constant) uniform Weather {vec4 rows[4];} pc;\n"
+            "layout(push_constant) uniform Weather {vec4 rows[8];} pc;\n"
             "layout(location=0) out vec4 value;\n"
             "void main(){value=pc.rows[int(gl_FragCoord.x)];}\n";
     }
@@ -417,10 +417,14 @@ static const char *builtin_src(const char *name, int *stage) {
             "    vec3 sum=vec3(0);\n"
             "    float occlusion=0.;\n"
             "    Mesh mesh=Mesh(floatBitsToUint(pc.opts.zw));\n"
-            "    mat4 vp=inverse(pc.invVP);\n"
+            "    mat4 vp=mat4(texelFetch(weather,ivec2(4,0),0),texelFetch(weather,ivec2(5,0),0),\n"
+            "                 texelFetch(weather,ivec2(6,0),0),texelFetch(weather,ivec2(7,0),0));\n"
             "    float seed=fract(pc.dims.w+52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
             "    float daylight=clamp(dot(pc.dims.xyz,vec3(.2126,.7152,.0722))/6.,0.,1.);\n"
             "    vec3 sky=mix(vec3(.006,.009,.018),vec3(.12,.17,.26),daylight);\n"
+            "    float replaceSky=texelFetch(weather,ivec2(3,0),0).y;\n"
+            "    vec3 environment=mix(vec3(.012,.018,.036),vec3(.46,.64,.92),daylight);\n"
+            "    sky=mix(sky,environment,replaceSky);\n"
             "    int taps=clamp(int(pc.opts.y),1,24);\n"
             "    for(int s=0;s<taps;s++){\n"
             "        float theta=6.283185*seed+float(s)*2.39996323;\n"
@@ -437,6 +441,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "            uint i;float d,unused;\n"
             "            if(!trace(start,D,300.,false,i,d,unused)){\n"
             "                if(b>0&&D.y>0.)sum+=throughput*sky*(.55+.45*D.y);\n"
+            "                if(b==0&&D.y>0.)sum+=replaceSky*environment*(.55+.45*D.y);\n"
             "                break;\n"
             "            }\n"
             "            if(b==0)occlusion+=exp(-d*2.5);\n"
@@ -445,8 +450,8 @@ static const char *builtin_src(const char *name, int *stage) {
             "            vec3 hN=normalize(cross(uintBitsToFloat(mesh.v[i+1].xyz)-a,uintBitsToFloat(mesh.v[i+2].xyz)-a));\n"
             "            if(dot(hN,D)>0.)hN=-hN;\n"
             "            vec3 rho=unpackUnorm4x8(mesh.v[i].w).rgb;\n"
-            "            vec4 clip=vp*vec4(hit,1.);\n"
-            "            vec2 st=clip.xy/clip.w*vec2(.5,-.5)+.5;\n"
+            "            vec4 clip=vp*vec4(hit-pc.eye.xyz,1.);\n"
+            "            vec2 st=clip.xy/max(clip.w,1e-6)*vec2(.5,-.5)+.5;\n"
             "            if(clip.w>0.&&all(greaterThan(st,vec2(0)))&&all(lessThan(st,vec2(1)))){\n"
             "                vec4 h2=pc.invVP*vec4(clip.xy/clip.w,textureLod(dep,st,0.).r,1.);\n"
             "                if(abs(h2.w)>1e-6&&distance(h2.xyz/h2.w,hit)<.04+.003*clip.w)\n"
