@@ -264,6 +264,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_LOCAL` | 1 | Trace active point emitters at diffuse receivers and secondary hits in isolated mode |
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
+| `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
 | `LARECOMP_WORLD_FULL` | 0 | In isolated mode trace at the full depth-buffer size. This quadruples the number of ray origins and increases memory usage |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_GLOSSY` | 1 | Additional glossy paths per ray pixel (0–4) on matched GGX materials. Zero disables glossy paths and local highlights |
@@ -345,6 +346,23 @@ the mirror limit.
 For a source-off control, capture a nonzero sun dump frame with relighting
 and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.
 This checks the raw bounce visualization independently of the final HUD.
+
+### Outdoor transmission
+
+The optional transmission pass runs on the full-resolution depth grid.
+It considers stencil 0x15 and red regions of 0x16. For backlit pixels
+a ray follows the directional source through the body. The first hit
+must carry the same material class (opacity tags 252 and 251), within
+75 mm. A second ray tests whether that point can see the source.
+A straight slab with approximate RGB attenuation lengths estimates
+the transmitted diffuse light. This cannot disambiguate touching meshes
+of the same material, or model a full scattering random walk. The
+previous screen-space diffusion filter remains excluded in isolated mode.
+
+A sun dump records eligibility, accepted exit and visibility in the
+red, green and blue channels of `build/transmission.png`. On a paired
+frame it also records `build/transmission_off.png` before transmission.
+The comparison test verifies that changes stay inside illuminated exits.
 
 ### House validation
 

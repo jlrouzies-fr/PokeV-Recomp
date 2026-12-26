@@ -42,7 +42,7 @@
     "#ifdef WORLD_PROXY_DEPTH\n"\
     "        if(proxy&&falseProxy(origin+dir*rayQueryGetIntersectionTEXT(q,false)))continue;\n"\
     "#endif\n"\
-    "        float opacity=emissive||proxy?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
+    "        float opacity=(mesh.v[i].w>>24)>=251u?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
     "        if(!shadow&&opacity<1.){\n"\
     "            float xi=fract(52.982*fract(dot(dir,vec3(19.231,7.17,42.59))+float(i%997u)*.173));\n"\
     "            if(xi>=opacity)continue;\n"\

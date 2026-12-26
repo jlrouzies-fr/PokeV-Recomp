@@ -27,7 +27,7 @@ src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
 query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_air", "world_meter", "world_gloss", "world_emission"):
+    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_air", "world_meter", "world_transmission", "world_gloss", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -185,6 +185,19 @@ if args.log:
             print("Isolated path buffer is black with the light source disabled")
         else:
             assert all(high - low > 20 for low, high in im.convert("RGB").getextrema())
+    if "[vk] saved build/transmission.png" in log:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        with Image.open(folder / "transmission.png") as im:
+            r, g, b = im.convert("RGB").split()
+            assert not ImageChops.subtract(g, r).getbbox()
+            assert not ImageChops.subtract(b, g).getbbox()
+            print("Transmission candidates, exits and lit exits", *(sum(x.histogram()[1:]) for x in (r, g, b)))
+        if "[vk] saved build/transmission_off.png" in log:
+            with Image.open(folder / "transmission_off.png") as before, Image.open(folder / "pair_traced.png") as after:
+                delta = ImageChops.difference(before.convert("RGB"), after.convert("RGB"))
+                delta.paste((0, 0, 0), (0, 0, *delta.size), b.point(lambda x: 255 if x else 0))
+                assert not delta.getbbox(), "Transmission outside illuminated exits"
     if "[world] glossy paths " in log:
         with Image.open(args.log.parent / "build" / "gloss.png") as im:
             assert im.size == rgb.size

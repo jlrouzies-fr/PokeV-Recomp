@@ -9423,7 +9423,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 capture_row[2] = vk_frame_counter() >= vk_world_from && vk_frame_counter()!=vk_world_pair ? 3 : 1;
         } else if (pr->capture_slots == 9) {
             unsigned tag = st.stencil_ref[0] & 255;
-            capture_row[2] = (tag==0x15 || tag==0x16) ? 4 : 1;
+            capture_row[2] = tag==0x15 ? 4 : tag==0x16 ? 5 : 1;
             // Keep only landscape and static scenery. Neither guest buffer
             // pointers nor instance numbers alone identify a placed mesh.
             if (tag == 1 || pr->world_kind == 0) {
@@ -10768,7 +10768,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[42];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[44];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -12070,9 +12070,17 @@ static void gtao_mark(NvnTexture *target) {
 static void ssgi_apply(TexBackend *tb);
 // Two display-referred views of one immutable scene. Read them back only
 // at present, after the lighting command buffer has completed recording.
-static TexBackend *skin_pair[2], *world_pair[2];
+static TexBackend *skin_pair[2], *world_pair[2], *transmission_dump, *transmission_off;
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
+    if (transmission_off) {
+        renderer_save_texture_tex(transmission_off,"build/transmission_off.png");
+        transmission_off=NULL;
+    }
+    if (transmission_dump) {
+        renderer_save_texture_tex(transmission_dump,"build/transmission.png");
+        transmission_dump=NULL;
+    }
     if (world_pair[0] && world_pair[1]) {
         renderer_save_texture_tex(world_pair[0],"build/pair_native.png");
         renderer_save_texture_tex(world_pair[1],"build/pair_traced.png");
@@ -12509,6 +12517,27 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"bounce_view.frag",&lit,1,world_pair[0],NULL,false);
         }
         post_pass_ex(cb, "world_apply.frag", a, 8, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        float transmission=gtao_env("LARECOMP_WORLD_TRANSMISSION",0);
+        if (world_relight && !room_active && world_stencil && !pc[30] && transmission>0 &&
+            w==tb->width && h==tb->height) {
+            if (pair && sun_dump) {
+                transmission_off=post_image(43,w,h);
+                post_pass(cb,"bounce_view.frag",&lit,1,transmission_off,NULL,false);
+            }
+            float ti[32];
+            memcpy(ti,world_pc,sizeof ti);
+            ti[27]=fminf(1,transmission);
+            ti[28]=0;
+            post_pc_big=ti;
+            VkImageView layers[]={gtao.depth,sss_normals,ssgi.albedo,world_stencil,atmosphere.params};
+            post_pass_ex(cb,"world_transmission.frag",layers,5,tb,NULL,false,NULL,4);
+            if (sun_dump) {
+                transmission_dump=post_image(42,tb->width,tb->height);
+                ti[28]=1;
+                post_pass(cb,"world_transmission.frag",layers,5,transmission_dump,NULL,false);
+            }
+            post_pc_big=pc;
+        }
         if (pair) {
             world_pair[1]=post_image(41,tb->width,tb->height);
             post_pass(cb,"bounce_view.frag",&lit,1,world_pair[1],NULL,false);
