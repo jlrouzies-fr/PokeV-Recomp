@@ -9139,7 +9139,9 @@ static void draw_(CmdRec *r, bool indexed) {
                 memcpy(view,data+12*4,64);
                 memcpy(view+16,data+19*4,16);
             }
-            point_scene[0]=vk_ray_scene_address(have_view ? view : NULL);
+            NvnTexEntry *depth=have_view ? gtao_tex_entry(pr->fi,0) : NULL;
+            VkImageView dv=depth && depth->tex ? vk_view(depth->tex,&depth->view,depth->has_view,false,TEXTYPE_2D) : VK_NULL_HANDLE;
+            point_scene[0]=vk_ray_scene_address(have_view ? view : NULL,dv);
             point_scene[1]=vk_ray_vertices();
             static bool logged;
             if (!logged && point_scene[0]) {
@@ -12027,7 +12029,7 @@ static void gtao_before_lighting(Prog *pr) {
     bool build_scene = nv && g_vk.ray_query && (!vk_ray_world || (gtao_depth_i == 2 &&
                        frame >= vk_world_from && pr->fi->ntex >= 8 && strstr(pr->fi->msl, "textureGather(t7,")));
     if (build_scene && vk_ray_world) vk_end_pass();
-    uint64_t scene = build_scene ? vk_ray_scene_address(pc) : 0;
+    uint64_t scene = build_scene ? vk_ray_scene_address(pc,dv) : 0;
     if (vk_ray_sun && scene) {
         vk_end_pass();
         sun_visibility(pr,dv,nv,scene,frame);

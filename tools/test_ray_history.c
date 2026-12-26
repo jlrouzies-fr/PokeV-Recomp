@@ -28,7 +28,8 @@ int main(int argc, char **argv) {
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
     bool glow = argc == 3 && !strcmp(argv[2], "emission");
     bool finish = argc == 3 && !strcmp(argv[2], "finish");
-    bool collision = argc == 3 && !gloss && !glow && !finish;
+    bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
+    bool collision = argc == 3 && !gloss && !glow && !finish && !hidden;
     bool history = !collision && !gloss;
     bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
@@ -180,7 +181,7 @@ int main(int argc, char **argv) {
             pc.relativeVP[14] = 2; // inside XY, clipped by the near plane
         }
         if (test == 2)
-            pc.relativeVP[14] = 0; // triangle returns to the view
+            pc.relativeVP[14] = .3f; // back in view, possibly behind an occluder
         if (test == 3) {
             index[0] = 42;
             index[1] = 1;
@@ -246,8 +247,9 @@ int main(int argc, char **argv) {
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
                     assert(mesh[16 + i * 12 + j] == (j == 3 ? material : mesh[16 + j]));
-        } else if (test == 1) {
+        } else if (test == 1 || (test == 2 && hidden)) {
             assert(mesh[13] == 1 && index[0] == 42);
+            if (test == 2) assert(index[TABLE * 4 + 4] == 1);
         } else
             assert(mesh[13] == 0 && index[0] == UINT32_MAX);
     }
@@ -262,6 +264,8 @@ int main(int argc, char **argv) {
     vkDestroyInstance(instance, NULL);
     if (glow)
         puts("GPU emission, finish and albedo preserved through offscreen retention");
+    else if (hidden)
+        puts("GPU retained a previously visible triangle behind foreground depth");
     else if (finish)
         puts("GPU non-emissive material kept opaque through offscreen retention");
     else if (gloss)

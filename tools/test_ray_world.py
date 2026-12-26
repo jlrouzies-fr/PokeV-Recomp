@@ -68,6 +68,19 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run([exe, spv], check=True)
             subprocess.run([exe, spv, "emission"], check=True)
             subprocess.run([exe, spv, "finish"], check=True)
+            # Validate the production depth sampler, then replace just its input
+            # with deterministic 2x2 neighborhoods for the buffer-only harness.
+            occluded = path.read_text(encoding="utf-8").replace("#version 460", "#version 460\n#define WORLD_OCCLUDED")
+            for depth in (None, "vec4(.8)", "vec4(.8,.8,0.,.8)", "vec4(.3)", "vec4(0.)"):
+                fixture = occluded
+                if depth:
+                    fixture = fixture.replace("layout(binding=0) uniform sampler2D cameraDepth;", "")
+                    fixture = fixture.replace("textureGather(cameraDepth,uv)", depth)
+                path.write_text(fixture, encoding="utf-8")
+                subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+                subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+                if depth:
+                    subprocess.run([exe, spv] + (["hidden"] if depth == "vec4(.8)" else []), check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require

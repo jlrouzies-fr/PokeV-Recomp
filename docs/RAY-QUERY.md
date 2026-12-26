@@ -195,8 +195,16 @@ world cell. Geometry shaders claim a slot and publish the current source
 index. After a barrier a compute dispatch refreshes each occupied slot
 or emits its absent offscreen triangle into a separate three-million-primitive
 region before the BLAS build. The current frame always takes priority.
-Actor and cascade draws do not populate history. Fully in-view stale
-triangles are excluded immediately and retired after 16 missed builds.
+Actor and cascade draws do not populate history. For a cached static
+triangle that returns to the frustum without a live draw, the resolver
+checks the current depth at its vertices and centroid. If all four
+neighborhoods are fully in front of the triangle, it can still cast a
+shadow behind that foreground surface. This also covers static geometry
+culled by occlusion within the frustum. The counter `occluded casters`
+is a subset of the retained triangle count. With no depth view, or
+`LARECOMP_WORLD_OCCLUDED=0`, this extra retention is disabled.
+Other in-view stale triangles are excluded immediately and retired
+after 16 missed builds.
 This avoids overlaying an older LOD or wind pose on a live surface.
 After the primary pass, a compute shader projects the center of each fresh
 cached triangle. When the measured depth matches it stores linear diffuse

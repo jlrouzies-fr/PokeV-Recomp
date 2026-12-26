@@ -7,7 +7,7 @@ void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surfac
 extern bool vk_ray_sun, vk_ray_ao;
 
 // Zero selects the original GTAO pass. Scene retirement follows the timeline.
-uint64_t vk_ray_scene_address(const float *camera);
+uint64_t vk_ray_scene_address(const float *camera,VkImageView depth);
 bool vk_ray_capture_due(uint64_t frame);
 void vk_ray_scene_reset(void);
 
