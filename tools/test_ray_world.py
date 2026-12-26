@@ -27,7 +27,7 @@ src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
 query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_air", "world_meter", "world_emission"):
+    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_air", "world_meter", "world_gloss", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -38,6 +38,8 @@ with tempfile.TemporaryDirectory() as folder:
         if name in ("world", "bounce"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
+        if name == "bounce":
+            glossy = shader[shader.index("vec3 fresnel("):shader.index("vec3 localLight(")]
         if name == "world":
             assert "original" not in shader and "binding=2" not in shader
 
@@ -60,6 +62,33 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_ray_history.c"),
                                  lib, "-o", str(exe)], check=True)
             subprocess.run([exe, spv], check=True)
+            path = Path(folder) / "gloss.comp"
+            path.write_text("""#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x=128) in;
+layout(buffer_reference,std430) buffer Results {vec4 sums[];};
+layout(push_constant) uniform Test {uvec2 outAddr;} pc;
+""" + glossy + """
+void main(){
+    uint k=gl_LocalInvocationID.x;
+    vec3 sum=vec3(0);
+    for(int i=0;i<256;i++){
+        vec2 xi=vec2((float(k)+.5)/128.,(float(i)+.5)/256.);
+        for(int j=0;j<3;j++){
+            float z=j==1?.25:1.;
+            vec3 V=vec3(sqrt(1.-z*z),0.,z);
+            vec3 weight;
+            vec3 D=glossyDirection(mat3(1),V,j==2?.002025:1.,vec3(1),xi,weight);
+            if(D.z>0.)sum[j]+=weight.x;
+        }
+    }
+    Results(pc.outAddr).sums[k]=vec4(sum/256.,0.);
+}
+""", encoding="utf-8")
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            subprocess.run([exe, spv, "gloss"], check=True)
             capture = (root / "runtime/nvn/vulkan/ray_capture.c").read_text(encoding="utf-8")
             body = capture.split("char *world_geometry(", 1)[1]
             lines = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -145,6 +174,15 @@ if args.log:
             print("Isolated path buffer is black with the light source disabled")
         else:
             assert all(high - low > 20 for low, high in im.convert("RGB").getextrema())
+    if "[world] glossy paths " in log:
+        with Image.open(args.log.parent / "build" / "gloss.png") as im:
+            assert im.size == rgb.size
+            peaks = im.convert("RGB").getextrema()
+            if args.dark:
+                assert peaks == ((0, 0),) * 3, "Unexpected glossy radiance with no source"
+            else:
+                assert any(high > 0 for low, high in peaks), "No glossy transport"
+            print("Glossy radiance range", peaks)
     cascades = [line for line in log.splitlines() if line.startswith("[world-draw]") and "depth=1024x1024x2" in line]
     if cascades:
         assert all("cap=3" in line for line in cascades), "Native caster rasterized"

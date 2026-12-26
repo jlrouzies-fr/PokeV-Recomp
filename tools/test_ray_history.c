@@ -25,7 +25,8 @@ typedef struct {
 
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
-    bool collision = argc == 3;
+    bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
+    bool collision = argc == 3 && !gloss;
     bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -152,7 +153,7 @@ int main(int argc, char **argv) {
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
-    for (int test = 0; test < (collision ? 1 : 4); test++) {
+    for (int test = 0; test < (argc == 3 ? 1 : 4); test++) {
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
             // Make all inserting threads compete for the same reusable hole.
@@ -180,7 +181,7 @@ int main(int argc, char **argv) {
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-        for (int step = 0; step <= ((test || collision) ? 0 : FRAMES); step++) {
+        for (int step = 0; step <= ((test || argc == 3) ? 0 : FRAMES); step++) {
             vkCmdDispatch(cmd, 1, 1, 1);
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
                                  &barrier, 0, NULL, 0, NULL);
@@ -192,7 +193,21 @@ int main(int argc, char **argv) {
         CHECK(vkEndCommandBuffer(cmd));
         CHECK(vkQueueSubmit(q, 1, &submit, VK_NULL_HANDLE));
         CHECK(vkQueueWaitIdle(q));
-        if (collision) {
+        if (gloss) {
+            // White furnace at alpha=1, F0=1 and N.V = 1 or 1/4.
+            // Integral from 0 to 1 of x/(x + N.V). Last channel is a mirror.
+            float result[128][4];
+            memcpy(result, base, sizeof result);
+            double reference[] = {0.30685281944, 0.59764052189, 1.0};
+            for (int j = 0; j < 3; j++) {
+                double mean = 0;
+                for (int i = 0; i < 128; i++) {
+                    assert(result[i][j] >= 0 && result[i][j] <= 1.00001);
+                    mean += result[i][j] / 128.;
+                }
+                assert(mean > reference[j] - .001 && mean < reference[j] + .001);
+            }
+        } else if (collision) {
             assert(index[0] == 256 && index[1] == 8);
             assert(index[4] == 128 && index[5] == 7);
             for (int k = 2; k < TABLE; k++)
@@ -225,7 +240,9 @@ int main(int argc, char **argv) {
     vkFreeMemory(dev, memory, NULL);
     vkDestroyDevice(dev, NULL);
     vkDestroyInstance(instance, NULL);
-    if (collision)
+    if (gloss)
+        puts("GPU GGX white furnace verified at normal and grazing incidence");
+    else if (collision)
         puts("GPU displaced key, slot reuse and concurrent collisions verified");
     else
         puts("GPU history verified through 2048 missed submissions, view return and distance eviction");

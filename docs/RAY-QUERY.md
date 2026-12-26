@@ -260,7 +260,8 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
-| `LARECOMP_WORLD_DARK_TEST` | 0 | Zero sun power in isolated mode for light leak checks |
+| `LARECOMP_WORLD_GLOSSY` | 1 | Additional glossy paths per ray pixel (0–4) on matched GGX materials. Zero disables glossy paths and local highlights |
+| `LARECOMP_WORLD_DARK_TEST` | 0 | Zero directional, local, emission and atmosphere power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
 | `LARECOMP_WORLD_SKY_FROM` | 0 | First frame for the sky replacement, for controlled comparisons |
 | `LARECOMP_WORLD_BALANCE` | 0 | With a sun dump, write the lighting contributions to `build/balance.png` |
@@ -306,7 +307,19 @@ groups whose bounding boxes exclude the hit. Set
 `LARECOMP_WORLD_LIGHT_TREE=0` for exhaustive lookup or 1 to force
 the tree above four lights. The `--gpu` suite also checks the CPU
 layout against exhaustive sphere membership. A source must be submitted before the deferred pass. This
-does not reconstruct secondary glossy paths or arbitrary emissive meshes.
+does not reconstruct arbitrary emissive meshes.
+
+The first glossy segment samples visible GGX normals in stretched
+view space. Fresnel and the correlated Smith masking ratio weight its
+contribution. The same material responds to finite lights, including
+visibility to the source. Further hits are diffuse. The glossy pass
+has separate filtering and history so the diffuse color can still be
+applied at full resolution. In rooms, window area sampling competes
+with the glossy direction using the two solid-angle densities. A sun
+dump also saves `build/gloss.png`, a compressed preview of reflected
+radiance before exposure. The GPU test checks the actual sampler
+against analytical white-furnace integrals at two view angles and
+the mirror limit.
 For a source-off control, capture a nonzero sun dump frame with relighting
 and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.
 This checks the raw bounce visualization independently of the final HUD.
