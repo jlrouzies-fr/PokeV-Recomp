@@ -7357,6 +7357,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 static VkImageView sun_mask;
 static float world_sky_mix;
 static bool world_relight;
+static VkImageView world_air;
 static _Thread_local uint64_t point_scene[2];
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
@@ -10663,7 +10664,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[29];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[30];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11708,14 +11709,35 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         if (world_relight) world_sky_mix=1.f;
         params_pc[13]=world_sky_mix;
         params_pc[14]=world_relight;
+        // Air column at 550 nm. The same extinction acts on direct and
+        // scattered sunlight. Zero depth is the vacuum reference.
+        float tau=world_relight ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_RAYLEIGH",0.f))) : 0.f;
+        params_pc[15]=tau;
+        float air[32]={0};
+        if (tau>0.f && world_pc[21]>0.f) {
+            const float wavelength[3]={680.f,550.f,440.f};
+            for (int c=0;c<3;c++) {
+                air[c]=world_pc[24+c];
+                air[4+c]=tau*powf(550.f/wavelength[c],4.f);
+                world_pc[24+c]*=expf(-air[4+c]/world_pc[21]);
+            }
+            air[3]=world_pc[21];
+        }
         // Project secondary hits relative to the camera. Avoid cancellation
         // at large world coordinates and a matrix inverse per GI fragment.
         float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc[16],pc[17],pc[18],1};
         if (!ray_clip_transform(params_pc+16,pc,to_world))
             memset(params_pc+16,0,16*sizeof(float)); // use cached albedo only
-        post_pc_big=params_pc;
         if (valid) in[3]=atmosphere.map;
         else atmosphere.map=normal;
+        world_air=normal;
+        if (tau>0.f) {
+            post_pc_big=air;
+            TexBackend *scatter=post_image_f(29,257,1,VK_FORMAT_R32G32B32A32_SFLOAT);
+            post_pass(vk_cmd(),"world_air.frag",NULL,0,scatter,NULL,false);
+            world_air=post_view(scatter);
+        }
+        post_pc_big=params_pc;
         post_pass(vk_cmd(),"world_weather.frag",NULL,0,params,NULL,false);
         atmosphere.params=in[4]=post_view(params);
         if (frame%120==0) LOG("[world] weather %d transform %g %g %g %g fade %g %g strength %g\n",
@@ -12110,7 +12132,7 @@ static void ssgi_apply(TexBackend *tb) {
     VkImageView in[2] = {gtao.depth, lit};
     if (vk_ray_world && sun_mask && sss_normals) {
 
-        VkImageView src[5] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params};
+        VkImageView src[6] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air};
         int saved = post_nearest_count;
         post_nearest_count = 2;
         if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) vk_ray_remember_color(gtao.depth,ssgi.albedo,pc);
@@ -12119,7 +12141,7 @@ static void ssgi_apply(TexBackend *tb) {
         float strength = world_pc[27];
         world_pc[27] = temporal ? (float)((frame * 2654435761u) & 0xffffu) / 65536.f : 0;
         post_pc_big = world_pc;
-        post_pass(cb, "bounce.frag", src, 5, raw, NULL, false);
+        post_pass(cb, "bounce.frag", src, 6, raw, NULL, false);
         post_pc_big = pc;
         // Reuse the same surface sample at every filtering stage. It records
         // the depth, octahedral normal and diffuse brightness at the ray origin.

@@ -292,6 +292,23 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texture(t, uv); }\n";
     }
+    if (!strcmp(name, "world_air.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(push_constant) uniform Air {vec4 source;vec4 extinction;} pc;\n"
+            "layout(location=0) out vec4 value;\n"
+            "void main(){\n"
+            "    value=vec4(0.);\n"
+            "    if(pc.source.w<=0.)return;\n"
+            "    float mu=max(1e-5,floor(gl_FragCoord.x)/256.);\n"
+            "    vec3 a=pc.extinction.xyz/mu, b=pc.extinction.xyz/pc.source.w;\n"
+            "    // Integral of exp(-a*t-b*(1-t)) from ground to space.\n"
+            "    vec3 delta=abs(a-b);\n"
+            "    vec3 factor=mix((1.-exp(-delta))/max(delta,vec3(1e-5)),1.-.5*delta,lessThan(delta,vec3(.001)));\n"
+            "    value=vec4(pc.source.rgb*a*exp(-min(a,b))*factor,1.);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_weather.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -393,6 +410,14 @@ static const char *builtin_src(const char *name, int *stage) {
             "    return mix(1.,t,clamp(amount*a,0.,1.));\n"
             "}\n"
             "layout(binding=2) uniform sampler2D albedo;\n"
+            "layout(binding=5) uniform sampler2D scattered;\n"
+            "vec3 airLight(vec3 D,vec3 L){\n"
+            "    float t=clamp(D.y*256.,0.,256.);\n"
+            "    int i=min(255,int(t));\n"
+            "    float c=dot(D,L);\n"
+            "    return (3./(16.*3.14159265))*(1.+c*c)*mix(texelFetch(scattered,ivec2(i,0),0).rgb,\n"
+            "         texelFetch(scattered,ivec2(i+1,0),0).rgb,t-float(i));\n"
+            "}\n"
             "void main(){\n"
             "    ivec2 pixel=ivec2(gl_FragCoord.xy);\n"
             "    color=vec4(0.);\n"
@@ -425,6 +450,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    float replaceSky=texelFetch(weather,ivec2(3,0),0).y;\n"
             "    vec3 environment=mix(vec3(.012,.018,.036),vec3(.46,.64,.92),daylight);\n"
             "    bool isolated=texelFetch(weather,ivec2(3,0),0).z>0.;\n"
+            "    bool air=isolated&&texelFetch(weather,ivec2(3,0),0).w>0.;\n"
             "    sky=mix(sky,environment,replaceSky);\n"
             "    int taps=clamp(int(pc.opts.y),1,24);\n"
             "    for(int s=0;s<taps;s++){\n"
@@ -436,11 +462,13 @@ static const char *builtin_src(const char *name, int *stage) {
             "        int bounces=clamp(int(pc.opts.x),1,3);\n"
             "        for(int b=0;b<=bounces;b++){\n"
             "            if(b==bounces){\n"
+            "                if(air&&D.y>0.)sum+=throughput*airLight(D,L)*sunlit(start,D);\n"
             "                if(!isolated&&D.y>0.)sum+=throughput*sky*(.55+.45*D.y)*sunlit(start,D);\n"
             "                break;\n"
             "            }\n"
             "            uint i;float d,unused;\n"
             "            if(!trace(start,D,300.,false,i,d,unused)){\n"
+            "                if(air&&D.y>0.)sum+=throughput*airLight(D,L);\n"
             "                if(!isolated&&b>0&&D.y>0.)sum+=throughput*sky*(.55+.45*D.y);\n"
             "                if(!isolated&&b==0&&D.y>0.)sum+=replaceSky*environment*(.55+.45*D.y);\n"
             "                break;\n"

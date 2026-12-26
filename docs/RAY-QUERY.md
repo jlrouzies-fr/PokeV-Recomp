@@ -252,6 +252,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
 | `LARECOMP_WORLD_RELIGHT` | 0 | Replace lit opaque RGB with isolated ray-query sun and diffuse transport |
 | `LARECOMP_WORLD_RELIGHT_FROM` | 0 | First frame using isolated lighting |
+| `LARECOMP_WORLD_RAYLEIGH` | 0 | Vertical optical depth at 550 nm for single scattering in isolated mode (0–1) |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_DARK_TEST` | 0 | Zero sun power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
@@ -267,7 +268,15 @@ bounces. The two verified outdoor variants use color alpha for roughness,
 material green for metalness and normal alpha for dielectric reflectivity.
 Direct specular uses the traced sun visibility and a GGX microfacet BRDF.
 Other layouts fall back to Lambertian diffuse. The old RGB has zero
-blend weight. Misses return black. Native probes, weather mask, additive
+blend weight. With zero air density, misses return black. For nonzero optical depth,
+the renderer treats the directional source as incident solar irradiance
+above a plane-parallel atmosphere. Beer–Lambert attenuation reduces
+direct light. A 257-sample angular table integrates the same sunlight
+scattered once through the air. Upper-hemisphere rays reaching space
+apply the Rayleigh phase function to this table. It ignores ground
+curvature, aerosols and multiple scattering. The visible sky background
+is separate. Setting the light power to zero also extinguishes the air.
+Native probes, weather mask, additive
 GI gain, post-process skin diffusion and AO are excluded. The renderer
 still runs the native pass and preserves its alpha, background, and later
 forward draws. Painted shading in albedo is not removed. Local lights
