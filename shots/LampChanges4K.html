@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scarlet · Night lighting</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e8e7e5;background:#0d0f15;font:15px/1.5 system-ui,sans-serif}
+main{width:min(97vw,calc(155vh - 220px));min-width:min(100%,760px);margin:auto;padding:16px}
+header,nav,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:21px;letter-spacing:-.03em;margin:0 auto 0 0;font-weight:600}
+button,a{font:inherit;color:#e4ddd4;border-radius:8px;padding:7px 13px;border:1px solid #444753;background:#1a1d26;text-decoration:none;cursor:pointer}
+button:hover,a:hover{border-color:#e4b575}button[aria-pressed=true]{background:#e8bf83;color:#1b1918;border-color:transparent}
+figure{margin:14px 0;aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:12px;background:#141720;--x:50%;touch-action:none}
+img{position:absolute;width:100%;height:100%;object-fit:contain;inset:0;pointer-events:none}
+#past{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+i{position:absolute;left:var(--x);height:100%;width:2px;background:#fff9dd;box-shadow:0 0 3px #000;transform:translateX(-1px)}
+i:after{content:'‹ ›';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);white-space:nowrap;background:#fff9dd;color:#121218;border-radius:50%;font:600 19px/36px system-ui;width:36px;text-align:center}
+input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
+figure:focus-within{outline:2px solid #e8bf83}
+b{position:absolute;top:2%;left:1.5%;background:#090b12cb;padding:4px 10px;border-radius:6px;pointer-events:none;font-size:13px;font-weight:500}
+b+b{left:auto;right:1.5%}
+nav span{margin-left:auto;color:#b1b8c5}p{margin:14px 0 8px;max-width:90ch}footer{color:#a7adbc;font-size:13px}
+footer a{color:#e8bf83;background:none;border:0;padding:0;text-decoration:underline}
+@media(max-width:720px){main{width:100%;padding:10px}h1{width:100%}button,a{padding:5px 9px}nav span{width:100%}}
+</style>
+<main><header><h1>Scarlet · Night lighting</h1><button id="academy">Academy</button><button id="porch">Porch</button><a href="Lanterns4K.html">Render passes ↗</a></header>
+<figure><img id="now" alt="Updated lighting"><img id="past" alt="Earlier lighting"><i></i><b>Earlier</b><b>Updated</b><input type="range" min="0" max="100" step="0.1" value="50" aria-label="Earlier lighting coverage"></figure>
+<nav><button data-pos="100">Earlier</button><button data-pos="50">Split</button><button data-pos="0">Updated</button><span>3840 × 2160 · Frame 729 · Drag to compare</span></nav>
+<p></p>
+<footer>Separate runs from the same save and scripted camera. Weather, characters and animation can differ. Both use traced lighting. <a id="open1" target="_blank" rel="noopener">Earlier PNG</a><a id="open2" target="_blank" rel="noopener">Updated PNG</a></footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), slider=$('input');
+function wipe(n){
+ slider.value=n;
+ $('figure').style.setProperty('--x',slider.value+'%');
+ $('i').hidden=n<=0||n>=100;
+ $('b').hidden=n<13;$('b+b').hidden=n>87;
+ for(const el of document.querySelectorAll('[data-pos]'))el.setAttribute('aria-pressed',+n===+el.dataset.pos);
+}
+function show(scene){
+ $('#open1').href=$('#past').src='NightWindows4K-'+scene+'-Gameplay.jpg';
+ $('#open2').href=$('#now').src='Lanterns4K-'+scene+'-Gameplay.jpg';
+ for (const el of document.querySelectorAll('header button'))el.setAttribute('aria-pressed',scene===el.textContent);
+ $('p').textContent=scene==='Academy'?'Look at the paving around the lampposts, the reflections in the central tiles and the dark areas under the trees. The plaza’s broad point light is disabled in both views.':'Look at the light on the door surround and down the path. The earlier lens flare is gone. Shaded areas remain dark beyond the two wall lamps.';
+}
+slider.oninput=()=>wipe(+slider.value);
+for(const el of document.querySelectorAll('[data-pos]'))el.onclick=()=>wipe(+el.dataset.pos);
+for(const el of document.querySelectorAll('header button'))el.onclick=()=>show(el.textContent);
+show('Academy');wipe(50);
+</script></html>

@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarlet · Lighting comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#12161a;color:#ecedea;font:15px/1.5 system-ui;margin:0}main{max-width:min(96vw,155vh);margin:auto;padding:2vh 0}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(18px,2vw,26px);font-weight:550;margin:0}button,a{color:inherit;text-decoration:none;background:#242a30;border-radius:6px;border:0;padding:7px 12px;font:inherit;cursor:pointer}button[aria-pressed=true]{color:#111b20;background:#9cddc7}
+figure{margin:16px 0;position:relative;overflow:hidden;aspect-ratio:16/9;--p:50%;touch-action:none;cursor:ew-resize}
+img,input{width:100%;height:100%;position:absolute;inset:0;margin:0}
+input{opacity:0;cursor:ew-resize;z-index:4}
+#native{clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+i{position:absolute;height:100%;left:var(--p);width:2px;background:#fff;box-shadow:0 0 4px #000}
+i:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;color:#161d21;border-radius:50%;padding:5px 10px;font:20px system-ui}
+span{position:absolute;top:12px;left:12px;padding:4px 10px;background:#101519cc;border-radius:5px}span:last-of-type{left:auto;right:12px}
+p,small{color:#b4bec5}p{max-width:95ch}small{margin-left:auto}figure:focus-within{outline:2px solid #9cddc7}
+</style>
+<main>
+<header><h1>Scarlet · 4K light transport</h1><nav></nav></header>
+<figure><img id="traced" alt=""><img id="native" alt=""><i></i>
+<span id="left"></span><span id="right"></span><input aria-label="Comparison divider" type=range value=50></figure>
+<header><div id="modes"></div><small></small></header>
+<p></p><footer></footer></main>
+<script>
+const data=[["Coast", 1430, {"Native": "CoastalLight-Coast-Native.jpg", "Traced": "CoastalLight-Coast-Traced.jpg", "Gameplay": "CoastalLight-Coast-Gameplay.jpg", "Live": "CoastalLight-Coast-Live.jpg", "Visibility": "CoastalLight-Coast-Visibility.jpg", "Diffuse": "CoastalLight-Coast-Diffuse.jpg", "Glossy": "CoastalLight-Coast-Glossy.jpg", "Original water": "CoastalLight-Coast-Original water.jpg", "Traced water": "CoastalLight-Coast-Traced water.jpg"}, 1920, 1080, 140], ["Field", 729, {"Native": "CoastalLight-Field-Native.jpg", "Traced": "CoastalLight-Field-Traced.jpg", "Gameplay": "CoastalLight-Field-Gameplay.jpg", "Live": "CoastalLight-Field-Live.jpg", "Visibility": "CoastalLight-Field-Visibility.jpg", "Diffuse": "CoastalLight-Field-Diffuse.jpg", "Glossy": "CoastalLight-Field-Glossy.jpg"}, 1920, 1080, 22598], ["House", 729, {"Native": "CoastalLight-House-Native.jpg", "Traced": "CoastalLight-House-Traced.jpg", "Gameplay": "CoastalLight-House-Gameplay.jpg", "Live": "CoastalLight-House-Live.jpg", "Visibility": "CoastalLight-House-Visibility.jpg", "Diffuse": "CoastalLight-House-Diffuse.jpg", "Glossy": "CoastalLight-House-Glossy.jpg"}, 1920, 1080, 0], ["Academy", 729, {"Native": "CoastalLight-Academy-Native.jpg", "Traced": "CoastalLight-Academy-Traced.jpg", "Gameplay": "CoastalLight-Academy-Gameplay.jpg", "Live": "CoastalLight-Academy-Live.jpg", "Visibility": "CoastalLight-Academy-Visibility.jpg", "Diffuse": "CoastalLight-Academy-Diffuse.jpg", "Glossy": "CoastalLight-Academy-Glossy.jpg"}, 1920, 1080, 43]],$=q=>document.querySelector(q);
+let index=0,mode=0;
+function tabs(target,options,value,action){
+ const el=$(target);el.replaceChildren();el.style.display='flex';el.style.gap='8px';el.style.flexWrap='wrap';
+ options.forEach((s,i)=>{let b=document.createElement('button');b.textContent=s;b.setAttribute('aria-pressed',i===value);b.onclick=()=>action(i);el.append(b)})
+}
+function show(){
+ const [title,frame,f,w,h,change]=data[index];
+ const hasWater=f['Original water']&&f['Traced water']&&f.Live;
+ if((mode===2&&!f.Live)||(mode===3&&!hasWater))mode=0;
+ tabs('nav',data.map(d=>d[0]),index,i=>{index=i;show()});
+ tabs('#modes',['Lighting','Gameplay',...(f.Live?['Offscreen shadows']:[]),...(hasWater?['Water']:[])],mode,i=>{mode=i;show()});
+ const [a,b]=[['Native','Traced'],['Gameplay','Gameplay'],['Live','Visibility'],['Original water','Traced water']][mode];
+ $('#native').src=f[a];$('#traced').src=f[b];$('#native').alt=a;$('#traced').alt=b;
+ $('#left').textContent=mode===2?'Current geometry':a;
+ $('#right').textContent=mode===2?'With retained geometry':b;
+ for(const el of document.querySelectorAll('figure :is(i,input,span),#native'))el.hidden=mode===1;
+ $('small').textContent='Frame '+frame+'   ·   Sun 3840 × 2160   ·   GI '+w+' × '+h;
+ $('p').textContent=[
+ 'Drag the divider or use the arrow keys. Both views use the same frame and display curve before sky, transparent effects, color processing and HUD. The traced house also uses automatic exposure.',
+ 'Finished frame with traced lighting on supported surfaces. Some forward effects and the HUD still use the game’s renderer.',
+ 'Black means blocked. Retaining previously seen geometry darkened '+change.toLocaleString('en-US')+' pixels by at least 3 of 255 levels. No pixels brightened by that amount. Both masks use identical sun rays.',
+ 'Both captures use the same traced land and camera. Only the water pass changes. This view comes before the final color processing and HUD.'
+ ][mode];
+ $('footer').replaceChildren();
+ for(const [k,url] of Object.entries(f)){const link=document.createElement('a');link.textContent=k+' ↗';link.href=url;link.target='_blank';$('footer').append(link)}
+}
+$('input').oninput=e=>$('figure').style.setProperty('--p',e.target.value+'%');
+show()
+</script></html>

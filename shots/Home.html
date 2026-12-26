@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>World lighting · Scarlet</title>
+<style>
+*{box-sizing:border-box}body{background:#12171a;color:#f5f2ea;font:16px/1.5 system-ui,sans-serif;margin:0}main{max-width:1740px;padding:24px 4vw;margin:auto}small{color:#eab287;font-weight:650;letter-spacing:.16em}h1{font-size:clamp(26px,4vw,48px);letter-spacing:-.04em;margin:4px 0}p{color:#c3cecf;margin:6px 0}button,a{color:inherit;font:inherit}button{background:#223035;border:1px solid #4d6067;border-radius:22px;padding:5px 16px;cursor:pointer}button[aria-pressed=true]{background:#eab287;color:#181d21}nav,footer{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:15px 0}figure{position:relative;overflow:hidden;background:#080b0c;margin:0 auto;width:100%;aspect-ratio:16/9;border-radius:12px;touch-action:none;cursor:ew-resize}img{position:absolute;inset:0;width:100%;height:auto}#mask{clip-path:inset(0 0 0 var(--x))}i{position:absolute;top:0;bottom:0;left:var(--x);width:1px;background:white;box-shadow:0 0 5px #111}b{position:absolute;bottom:12px;background:#12171adb;padding:5px 12px;border-radius:6px;font-size:14px}input{flex:1;accent-color:#eab287}footer{justify-content:space-between}a{color:#aedef2}
+[hidden]{display:none}nav{gap:8px}#tabs{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}figcaption{padding:10px 0;color:#aab8bd}figure:fullscreen{border-radius:0;align-content:center}figure:fullscreen img{height:100%;object-fit:contain} @media(max-width:900px){#tabs{margin-left:0}}
+</style><main><small>SCARLET &nbsp; / &nbsp; VULKAN RAY QUERIES &nbsp; / &nbsp; OUTDOOR SAVE</small>
+<h1>Daylight through windows</h1>
+<p>Drag the divider or hold Space for the previous lighting. Double-click the frame for fullscreen.</p>
+<nav><div id="views"></div><div id="tabs"></div></nav>
+<figure><img alt="Before"><img id="mask" alt="After"><i></i><b style="left:12px">Raster</b><b style="right:12px">Traced</b></figure>
+<figcaption></figcaption>
+<footer id="slide"><button onclick="set(100)">Raster</button><input type="range" min="0" max="100" aria-label="Comparison divider"><button onclick="set(0)">Traced</button></footer>
+<footer><a target="_blank">4K raster ↗</a><a target="_blank">4K traced ↗</a><a target="_blank">Sun visibility ↗</a><a target="_blank">Diffuse bounce ↗</a></footer>
+<p>Left uses native lighting. Right uses the exterior daylight channel and traces the sky through four approximate openings in the room. Camera exposure adapts to the traced light. The window backdrop, translucent effects and HUD retain their own passes. Each pair is from one 3840 × 2160 recording. The 1920 × 1080 lighting buffers come from frame 729. The sun visibility view is mostly black because the windows face away from the sun.</p></main>
+<script>
+const data=[["Entrance", "Entrance", "596 / 736", "Fixed camera. The trainer continues to animate. The switch is at frame 600."], ["Lounge", "Lounge", "596 / 736", "Fixed camera. The trainer continues to animate. The switch is at frame 600."], ["Stairs", "Stairs", "596 / 736", "Fixed camera. The trainer continues to animate. The switch is at frame 600."]],fig=document.querySelector('figure'),range=document.querySelector('input'),slide=document.querySelector('#slide');
+let selected=0,mode=0;
+function set(x){range.value=x;fig.querySelector('b').hidden=mode!==0||+range.value<15;fig.querySelector('b:last-child').hidden=mode!==0||+range.value>85;fig.style.setProperty('--x',range.value+'%')}
+function drag(e){if(mode)return;let r=fig.getBoundingClientRect();set((e.clientX-r.left)*100/r.width)}
+fig.onpointerdown=e=>{fig.setPointerCapture(e.pointerId);drag(e)};fig.onpointermove=e=>{if(fig.hasPointerCapture(e.pointerId))drag(e)};range.oninput=()=>set(range.value);
+fig.ondblclick=()=>document.fullscreenElement?document.exitFullscreen():fig.requestFullscreen();
+function show(){
+ const [label,name,frame,note]=data[selected];
+ const path=i=>'Home-'+name+'-'+['before','after','mask','bounce'][i]+'.jpg';
+ document.querySelectorAll('nav button').forEach((el,j)=>el.setAttribute('aria-pressed',j===selected||j===mode+data.length));
+ document.querySelectorAll('img').forEach((el,i)=>{el.src=path(mode?mode+1:i);el.hidden=mode!==0&&i===1;el.alt=mode===0?(i?'Traced lighting':'Previous lighting'):mode===1?'Sun visibility':'Indirect illumination'});
+ document.querySelectorAll('a').forEach((el,i)=>el.href=path(i));
+ slide.hidden=fig.querySelector('i').hidden=mode!==0;
+ document.querySelector('figcaption').textContent=[label+' · Frames '+frame+' · '+note,'Sun visibility · White receives direct light. Darker pixels are partially or fully shadowed.','Indirect diffuse light · Filtered irradiance before applying the receiving surface color, mapped to SDR for inspection.'][mode];
+ set(50)
+}
+for(const type of ['keydown','keyup']) window.addEventListener(type,e=>{if(e.code==='Space'&&!mode){e.preventDefault();set(type==='keydown'?100:0)}});
+function add(id,label,fn){let b=document.createElement('button');b.textContent=label;b.onclick=fn;document.querySelector(id).append(b)}
+data.forEach(([label],k)=>add('#views',label,()=>{selected=k;show()}));
+['Gameplay','Sun visibility','Diffuse bounce'].forEach((label,i)=>add('#tabs',label,()=>{mode=i;show()}));show()
+</script></html>

@@ -1,0 +1,34 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarlet · Lighting comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#12161a;color:#ecedea;font:15px/1.5 system-ui;margin:0}main{max-width:min(96vw,155vh);margin:auto;padding:2vh 0}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(18px,2vw,26px);font-weight:550;margin:0}button,a{color:inherit;text-decoration:none;background:#242a30;border-radius:6px;border:0;padding:7px 12px;font:inherit;cursor:pointer}button[aria-pressed=true]{color:#111b20;background:#9cddc7}
+figure{margin:16px 0;position:relative;overflow:hidden;aspect-ratio:16/9;--p:50%;touch-action:none;cursor:ew-resize}
+img,input{width:100%;height:100%;position:absolute;inset:0;margin:0}
+input{opacity:0;cursor:ew-resize;z-index:4}
+#native{clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+i{position:absolute;height:100%;left:var(--p);width:2px;background:#fff;box-shadow:0 0 4px #000}
+i:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;color:#161d21;border-radius:50%;padding:5px 10px;font:20px system-ui}
+span{position:absolute;top:12px;left:12px;padding:4px 10px;background:#101519cc;border-radius:5px}span:last-of-type{left:auto;right:12px}
+p,small{color:#b4bec5}p{max-width:95ch}small{margin-left:auto}figure:focus-within{outline:2px solid #9cddc7}
+</style>
+
+<style>img,input{position:static}img{margin:12px 0;aspect-ratio:16/9;display:block}input{flex:1;height:24px;width:auto;accent-color:#9cddc7}</style>
+<main><header><h1>Scarlet · Motion check</h1><nav></nav></header>
+<img alt="In-game capture with ray reconstruction">
+<header><button id="back" aria-label="Previous frame">←</button><input type="range" min="0" aria-label="Captured frame"><button id="next" aria-label="Next frame">→</button><a target="_blank">Open PNG</a></header>
+<p>1920 × 1080 gameplay captures with NVIDIA Ray Reconstruction. Use the slider or arrow keys to inspect movement between samples. These are individual screenshots. The walking sequence samples every five game frames, the other sequences every three.</p></main>
+<script>
+const data=[["Walk to the lamp", [["RR-motion-WalkRTest5-670.jpg", 670], ["RR-motion-WalkRTest5-675.jpg", 675], ["RR-motion-WalkRTest5-680.jpg", 680], ["RR-motion-WalkRTest5-685.jpg", 685], ["RR-motion-WalkRTest5-690.jpg", 690], ["RR-motion-WalkRTest5-695.jpg", 695], ["RR-motion-WalkRTest5-700.jpg", 700], ["RR-motion-WalkRTest5-705.jpg", 705], ["RR-motion-WalkRTest5-710.jpg", 710], ["RR-motion-WalkRTest5-715.jpg", 715], ["RR-motion-WalkRTest5-720.jpg", 720], ["RR-motion-WalkRTest5-725.jpg", 725], ["RR-motion-WalkRTest5-730.jpg", 730]]], ["Academy", [["RR-motion-CourtRTest5-841.jpg", 841], ["RR-motion-CourtRTest5-844.jpg", 844], ["RR-motion-CourtRTest5-847.jpg", 847], ["RR-motion-CourtRTest5-850.jpg", 850], ["RR-motion-CourtRTest5-853.jpg", 853], ["RR-motion-CourtRTest5-856.jpg", 856], ["RR-motion-CourtRTest5-859.jpg", 859]]], ["Porch", [["RR-motion-PorchRTest5-718.jpg", 718], ["RR-motion-PorchRTest5-721.jpg", 721], ["RR-motion-PorchRTest5-724.jpg", 724], ["RR-motion-PorchRTest5-727.jpg", 727], ["RR-motion-PorchRTest5-730.jpg", 730], ["RR-motion-PorchRTest5-733.jpg", 733], ["RR-motion-PorchRTest5-736.jpg", 736], ["RR-motion-PorchRTest5-739.jpg", 739], ["RR-motion-PorchRTest5-742.jpg", 742]]], ["Wind", [["RR-motion-GrassRTest60-733.jpg", 733], ["RR-motion-GrassRTest60-736.jpg", 736], ["RR-motion-GrassRTest60-739.jpg", 739], ["RR-motion-GrassRTest60-742.jpg", 742], ["RR-motion-GrassRTest60-745.jpg", 745], ["RR-motion-GrassRTest60-748.jpg", 748], ["RR-motion-GrassRTest60-751.jpg", 751], ["RR-motion-GrassRTest60-754.jpg", 754], ["RR-motion-GrassRTest60-757.jpg", 757]]]],$=q=>document.querySelector(q),range=$('input');let files;
+function draw(i){
+ range.value=Math.max(0,Math.min(files.length-1,i));
+ const [url,f]=files[+range.value];$('img').src=url;$('a').href=url;$('a').textContent='Frame '+f+' ↗';
+}
+range.oninput=()=>draw(+range.value);
+$('#back').onclick=()=>draw(+range.value-1);$('#next').onclick=()=>draw(+range.value+1);
+for(const [name,seq] of data){const b=document.createElement('button');b.textContent=name;b.onclick=()=>{
+ files=seq;range.max=files.length-1;draw(0);
+ document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t===b));
+};$('nav').append(b)}
+$('nav button').click();
+</script>

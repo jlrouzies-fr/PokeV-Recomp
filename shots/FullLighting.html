@@ -1,0 +1,32 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarlet · Lighting comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#12161a;color:#ecedea;font:15px/1.5 system-ui;margin:0}main{max-width:min(96vw,155vh);margin:auto;padding:2vh 0}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(18px,2vw,26px);font-weight:550;margin:0}button,a{color:inherit;text-decoration:none;background:#242a30;border-radius:6px;border:0;padding:7px 12px;font:inherit;cursor:pointer}button[aria-pressed=true]{color:#111b20;background:#9cddc7}
+figure{margin:16px 0;position:relative;overflow:hidden;aspect-ratio:16/9;--p:50%;touch-action:none;cursor:ew-resize}
+img,input{width:100%;height:100%;position:absolute;inset:0;margin:0}
+input{opacity:0;cursor:ew-resize;z-index:4}
+#native{clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+i{position:absolute;height:100%;left:var(--p);width:2px;background:#fff;box-shadow:0 0 4px #000}
+i:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;color:#161d21;border-radius:50%;padding:5px 10px;font:20px system-ui}
+span{position:absolute;top:12px;left:12px;padding:4px 10px;background:#101519cc;border-radius:5px}span:last-of-type{left:auto;right:12px}
+p,small{color:#b4bec5}p{max-width:95ch}small{margin-left:auto}figure:focus-within{outline:2px solid #9cddc7}
+</style>
+<main><header><h1>Scarlet · Full-resolution tracing</h1><nav></nav></header>
+<figure><img id="traced" alt="Traced lighting"><img id="native" alt="Native lighting"><i></i><span>Native</span><span>Traced</span><input aria-label="Wipe between native and traced" type=range value=50></figure>
+<footer></footer><p>Drag the divider or use the arrow keys. Both images show the same opaque scene before transparency, the game’s final color processing and the HUD. They share a display curve. Indoor tracing also uses automatic exposure. Gameplay shows the finished frame. The other links open lighting diagnostics at the full 3840 x 2160 resolution.</p></main>
+<script>
+const data=[["Field", 729, {"Native": "FullLighting-Field-Native.jpg", "Traced": "FullLighting-Field-Traced.jpg", "Gameplay": "FullLighting-Field-Gameplay.jpg", "Visibility": "FullLighting-Field-Visibility.jpg", "Diffuse": "FullLighting-Field-Diffuse.jpg", "Glossy": "FullLighting-Field-Glossy.jpg"}, 3840, 2160], ["Home", 729, {"Native": "FullLighting-Home-Native.jpg", "Traced": "FullLighting-Home-Traced.jpg", "Gameplay": "FullLighting-Home-Gameplay.jpg", "Visibility": "FullLighting-Home-Visibility.jpg", "Diffuse": "FullLighting-Home-Diffuse.jpg", "Glossy": "FullLighting-Home-Glossy.jpg"}, 3840, 2160], ["Academy", 729, {"Native": "FullLighting-Academy-Native.jpg", "Traced": "FullLighting-Academy-Traced.jpg", "Gameplay": "FullLighting-Academy-Gameplay.jpg", "Visibility": "FullLighting-Academy-Visibility.jpg", "Diffuse": "FullLighting-Academy-Diffuse.jpg", "Glossy": "FullLighting-Academy-Glossy.jpg"}, 3840, 2160]];
+const $=q=>document.querySelector(q);
+function select(n){
+const [title,frame,files,w,h]=data[n];
+document.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',i===n));
+$('#native').src=files.Native;$('#traced').src=files.Traced;
+$('footer').replaceChildren();
+for(const [kind,url] of Object.entries(files)){let a=document.createElement('a');a.textContent=kind+' ↗';a.href=url;a.target='_blank';$('footer').append(a)}
+let t=document.createElement('small');t.textContent=w+' × '+h+'  ·  Frame '+frame;$('footer').append(t);
+}
+data.forEach(([title],i)=>{let b=document.createElement('button');b.textContent=title;b.onclick=()=>select(i);$('nav').append(b)});
+$('input').oninput=e=>$('figure').style.setProperty('--p',e.target.value+'%');
+select(0)
+</script></html>

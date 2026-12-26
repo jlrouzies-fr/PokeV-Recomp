@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarlet · Lighting comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#12161a;color:#ecedea;font:15px/1.5 system-ui;margin:0}main{max-width:min(96vw,155vh);margin:auto;padding:2vh 0}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(18px,2vw,26px);font-weight:550;margin:0}button,a{color:inherit;text-decoration:none;background:#242a30;border-radius:6px;border:0;padding:7px 12px;font:inherit;cursor:pointer}button[aria-pressed=true]{color:#111b20;background:#9cddc7}
+figure{margin:16px 0;position:relative;overflow:hidden;aspect-ratio:16/9;--p:50%;touch-action:none;cursor:ew-resize}
+img,input{width:100%;height:100%;position:absolute;inset:0;margin:0}
+input{opacity:0;cursor:ew-resize;z-index:4}
+#native{clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+i{position:absolute;height:100%;left:var(--p);width:2px;background:#fff;box-shadow:0 0 4px #000}
+i:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;color:#161d21;border-radius:50%;padding:5px 10px;font:20px system-ui}
+span{position:absolute;top:12px;left:12px;padding:4px 10px;background:#101519cc;border-radius:5px}span:last-of-type{left:auto;right:12px}
+p,small{color:#b4bec5}p{max-width:95ch}small{margin-left:auto}figure:focus-within{outline:2px solid #9cddc7}
+</style>
+
+<style>figure img{transform-origin:var(--x,50%) var(--y,50%);transform:scale(var(--z,1))}
+#native{clip-path:none}section{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+header{gap:8px}button,a{padding:6px 10px}</style>
+<main><header><h1>Scarlet · House</h1><nav></nav></header>
+<figure><img id="traced" alt="Output"><section><img id="native" alt="Input"></section><i></i>
+<span id="left"></span><span id="right"></span><input aria-label="Comparison divider" type=range value=50></figure>
+<header><div id="modes"></div><small></small></header>
+<p></p><footer></footer></main>
+<script>
+const data=[{"title": "Lamps", "images": ["House4K-Lamps-0.jpg", "House4K-Lamps-1.jpg", "House4K-Lamps-2.jpg"], "w": 3840, "h": 2160, "n": 805, "left": "Windows only", "right": "Windows + lamps", "note": "Two launches at night. Same checkpoint and camera. Separate exposure meters. Idle animation and timing can vary."}, {"title": "Entry", "images": ["House4K-Entry-0.jpg", "House4K-Entry-1.jpg", "House4K-Entry-2.jpg"], "w": 3840, "h": 2160, "n": 805, "left": "Original lighting", "right": "Traced + RR", "note": "Same camera, frame, pose and geometry. Both show opaque surfaces before the final display pass. Open Gameplay for the HUD and final colors."}, {"title": "Stairs", "images": ["House4K-Stairs-0.jpg", "House4K-Stairs-1.jpg", "House4K-Stairs-2.jpg"], "w": 3840, "h": 2160, "n": 913, "left": "Original lighting", "right": "Traced + RR", "note": "Same camera, frame, pose and geometry. Both show opaque surfaces before the final display pass. Open Gameplay for the HUD and final colors."}, {"title": "Daylight", "images": ["House4K-Daylight-0.jpg", "House4K-Daylight-1.jpg", "House4K-Daylight-2.jpg"], "w": 3840, "h": 2160, "n": 805, "left": "Daylight", "right": "Night", "note": "Separate runs at the same camera. Daylight enters through four openings. At night, one floor lamp and three table lamps contribute, including those outside the frame."}, {"title": "Denoisers", "images": ["House4K-Denoisers-0.jpg", "House4K-Denoisers-1.jpg", "House4K-Denoisers-2.jpg"], "w": 3840, "h": 2160, "n": 805, "left": "Vulkan", "right": "NVIDIA RR", "note": "Two launches. Same camera, time setting and path budget. Differences include reconstruction, motion and automatic metering. Idle animation may vary."}],$=q=>document.querySelector(q),f=$('figure');let zoom=1;
+function render(s){
+ $('#native').src=s.images[0];$('#traced').src=s.images[1];
+ $('#left').textContent=s.left;$('#right').textContent=s.right;
+ $('small').textContent=s.w+' × '+s.h+' · Frame '+s.n;
+ $('p').textContent=s.note+' Drag to compare. Move the pointer while zoomed to inspect different areas.';
+ $('footer').replaceChildren();s.images.forEach((v,i)=>{const a=document.createElement('a');a.textContent=[s.left,s.right,'Gameplay'][i]+' ↗';a.href=v;a.target='_blank';$('footer').append(a)});
+ [...$('nav').children].forEach(b=>b.setAttribute('aria-pressed',b.textContent===s.title));
+}
+data.forEach(s=>{let b=document.createElement('button');b.textContent=s.title;b.onclick=()=>render(s);$('nav').append(b)});
+for(let z of [1,2,4]){let b=document.createElement('button');b.textContent=z===1?'Fit':z+'×';b.onclick=()=>{zoom=z;f.style.setProperty('--z',z);[...$('#modes').children].forEach(q=>q.setAttribute('aria-pressed',q===b))};$('#modes').append(b)}
+$('input').oninput=e=>f.style.setProperty('--p',e.target.value+'%');
+f.onpointermove=e=>{if(e.buttons)return;let r=f.getBoundingClientRect();f.style.setProperty('--x',100*(e.clientX-r.left)/r.width+'%');f.style.setProperty('--y',100*(e.clientY-r.top)/r.height+'%')};
+render(data[0]);$('#modes button').click();
+</script>

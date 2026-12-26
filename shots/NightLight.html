@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarlet · Lighting comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#12161a;color:#ecedea;font:15px/1.5 system-ui;margin:0}main{max-width:min(96vw,155vh);margin:auto;padding:2vh 0}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(18px,2vw,26px);font-weight:550;margin:0}button,a{color:inherit;text-decoration:none;background:#242a30;border-radius:6px;border:0;padding:7px 12px;font:inherit;cursor:pointer}button[aria-pressed=true]{color:#111b20;background:#9cddc7}
+figure{margin:16px 0;position:relative;overflow:hidden;aspect-ratio:16/9;--p:50%;touch-action:none;cursor:ew-resize}
+img,input{width:100%;height:100%;position:absolute;inset:0;margin:0}
+input{opacity:0;cursor:ew-resize;z-index:4}
+#native{clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+i{position:absolute;height:100%;left:var(--p);width:2px;background:#fff;box-shadow:0 0 4px #000}
+i:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;color:#161d21;border-radius:50%;padding:5px 10px;font:20px system-ui}
+span{position:absolute;top:12px;left:12px;padding:4px 10px;background:#101519cc;border-radius:5px}span:last-of-type{left:auto;right:12px}
+p,small{color:#b4bec5}p{max-width:95ch}small{margin-left:auto}figure:focus-within{outline:2px solid #9cddc7}
+</style>
+<main><header><h1>Scarlet · Night lighting</h1><nav></nav></header>
+<figure><img id="traced"><img id="native"><i></i><span></span><span></span><input aria-label="Comparison divider" type=range value=50></figure>
+<p></p><footer></footer></main>
+<script>
+const data=[["Courtyard", "NightLight-lampAudit1-frame_00860.jpg", "NightLight-nightCourtB1-frame_00860.jpg", "Original point lights", "Surface lights and reduced night beam", "Gameplay from separate launches with scripted camera movement. Weather, character motion and the game clock can differ."], ["Tower", "NightLight-skyTower2-frame_00730.jpg", "NightLight-nightTowerB1-frame_00730.jpg", "Earlier night", "Revised night", "The same tower save at the same clock setting. Rain and cloud conditions can change between launches."], ["Single source", "NightLight-courtOnly1-pair_traced.jpg", "NightLight-courtOnly2-pair_traced.jpg", "89 point lights", "88 point lights", "Directional light disabled in both captures. The camera coordinates match. Omitting the 76 m source drops the median paving brightness from 169 to 20 on this display curve."], ["Surface emission", "NightLight-courtOnly2-pair_traced.jpg", "NightLight-courtOnly3-pair_traced.jpg", "88 point lights", "Surface lights alone", "All authored point lights disabled at right. Only the emission on observed surfaces supplies light. The directional source is disabled for this test."], ["Emitter mask", "NightLight-courtOnly1-pair_traced.jpg", "NightLight-courtOnly1-emitters.jpg", "Scene", "Emitting material", "Same frame. The right view shows the material radiance that drives traced local illumination. The plaza itself is dark."]],$=q=>document.querySelector(q);
+function show(index){
+const [title,a,b,left,right,note]=data[index];
+$('nav').replaceChildren();$('footer').replaceChildren();
+data.forEach((v,i)=>{const t=document.createElement('button');t.textContent=v[0];t.setAttribute('aria-pressed',index===i);t.onclick=()=>show(i);$('nav').append(t)});
+[a,b].forEach((url,i)=>{const s=i?right:left,img=$(i?'#traced':'#native');img.src=url;img.alt=s;document.querySelectorAll('span')[i].textContent=s;
+const t=document.createElement('a');t.href=url;t.target='_blank';t.textContent=s+' ↗';$('footer').append(t)});
+$('p').textContent=note;}
+$('input').oninput=e=>$('figure').style.setProperty('--p',e.target.value+'%');show(0)
+</script></html>

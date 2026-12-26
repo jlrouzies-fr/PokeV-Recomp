@@ -1,0 +1,60 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarlet · Lighting comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#12161a;color:#ecedea;font:15px/1.5 system-ui;margin:0}main{max-width:min(96vw,155vh);margin:auto;padding:2vh 0}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(18px,2vw,26px);font-weight:550;margin:0}button,a{color:inherit;text-decoration:none;background:#242a30;border-radius:6px;border:0;padding:7px 12px;font:inherit;cursor:pointer}button[aria-pressed=true]{color:#111b20;background:#9cddc7}
+figure{margin:16px 0;position:relative;overflow:hidden;aspect-ratio:16/9;--p:50%;touch-action:none;cursor:ew-resize}
+img,input{width:100%;height:100%;position:absolute;inset:0;margin:0}
+input{opacity:0;cursor:ew-resize;z-index:4}
+#native{clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+i{position:absolute;height:100%;left:var(--p);width:2px;background:#fff;box-shadow:0 0 4px #000}
+i:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;color:#161d21;border-radius:50%;padding:5px 10px;font:20px system-ui}
+span{position:absolute;top:12px;left:12px;padding:4px 10px;background:#101519cc;border-radius:5px}span:last-of-type{left:auto;right:12px}
+p,small{color:#b4bec5}p{max-width:95ch}small{margin-left:auto}figure:focus-within{outline:2px solid #9cddc7}
+</style>
+<main>
+<header><h1>Scarlet · 4K light transport</h1><nav></nav></header>
+<figure><img id="traced" alt=""><img id="native" alt=""><i></i>
+<span id="left"></span><span id="right"></span><input aria-label="Comparison divider" type=range value=50></figure>
+<header><div id="modes"></div><small></small></header>
+<p></p><footer></footer></main>
+<script>
+const data=[["Street", 729, {"Native": "NightWalk4K-Street-Native.jpg", "Traced": "NightWalk4K-Street-Traced.jpg", "Gameplay": "NightWalk4K-Street-Gameplay.jpg", "Live": "NightWalk4K-Street-Live.jpg", "Visibility": "NightWalk4K-Street-Visibility.jpg", "Diffuse": "NightWalk4K-Street-Diffuse.jpg", "Glossy": "NightWalk4K-Street-Glossy.jpg", "Emitters": "NightWalk4K-Street-Emitters.jpg", "Clear sky": "NightWalk4K-Street-Clear sky.jpg", "Surface matches": "NightWalk4K-Street-Surface matches.jpg"}, 1920, 1080, 404], ["Academy", 729, {"Native": "NightWalk4K-Academy-Native.jpg", "Traced": "NightWalk4K-Academy-Traced.jpg", "Gameplay": "NightWalk4K-Academy-Gameplay.jpg", "Live": "NightWalk4K-Academy-Live.jpg", "Visibility": "NightWalk4K-Academy-Visibility.jpg", "Diffuse": "NightWalk4K-Academy-Diffuse.jpg", "Glossy": "NightWalk4K-Academy-Glossy.jpg", "Emitters": "NightWalk4K-Academy-Emitters.jpg", "Clear sky": "NightWalk4K-Academy-Clear sky.jpg", "Surface matches": "NightWalk4K-Academy-Surface matches.jpg"}, 1920, 1080, 16], ["Arch", 729, {"Native": "NightWalk4K-Arch-Native.jpg", "Traced": "NightWalk4K-Arch-Traced.jpg", "Gameplay": "NightWalk4K-Arch-Gameplay.jpg", "Live": "NightWalk4K-Arch-Live.jpg", "Visibility": "NightWalk4K-Arch-Visibility.jpg", "Diffuse": "NightWalk4K-Arch-Diffuse.jpg", "Glossy": "NightWalk4K-Arch-Glossy.jpg", "Emitters": "NightWalk4K-Arch-Emitters.jpg", "Clear sky": "NightWalk4K-Arch-Clear sky.jpg", "Surface matches": "NightWalk4K-Arch-Surface matches.jpg"}, 1920, 1080, 7], ["Porch", 729, {"Native": "NightWalk4K-Porch-Native.jpg", "Traced": "NightWalk4K-Porch-Traced.jpg", "Gameplay": "NightWalk4K-Porch-Gameplay.jpg", "Live": "NightWalk4K-Porch-Live.jpg", "Visibility": "NightWalk4K-Porch-Visibility.jpg", "Diffuse": "NightWalk4K-Porch-Diffuse.jpg", "Glossy": "NightWalk4K-Porch-Glossy.jpg", "Emitters": "NightWalk4K-Porch-Emitters.jpg", "Clear sky": "NightWalk4K-Porch-Clear sky.jpg", "Surface matches": "NightWalk4K-Porch-Surface matches.jpg"}, 1920, 1080, 3710], ["Tower", 729, {"Native": "NightWalk4K-Tower-Native.jpg", "Traced": "NightWalk4K-Tower-Traced.jpg", "Gameplay": "NightWalk4K-Tower-Gameplay.jpg", "Live": "NightWalk4K-Tower-Live.jpg", "Visibility": "NightWalk4K-Tower-Visibility.jpg", "Diffuse": "NightWalk4K-Tower-Diffuse.jpg", "Glossy": "NightWalk4K-Tower-Glossy.jpg", "Original water": "NightWalk4K-Tower-Original water.jpg", "Traced water": "NightWalk4K-Tower-Traced water.jpg", "Emitters": "NightWalk4K-Tower-Emitters.jpg", "Clear sky": "NightWalk4K-Tower-Clear sky.jpg", "Surface matches": "NightWalk4K-Tower-Surface matches.jpg"}, 1920, 1080, 0]],$=q=>document.querySelector(q);
+let index=0,mode=0;
+function tabs(target,options,value,action){
+ const el=$(target);el.replaceChildren();el.style.display='flex';el.style.gap='8px';el.style.flexWrap='wrap';
+ options.forEach((s,i)=>{let b=document.createElement('button');b.textContent=s;b.setAttribute('aria-pressed',i===value);b.onclick=()=>action(i);el.append(b)})
+}
+function show(){
+ const [title,frame,f,w,h,change]=data[index];
+ const hasWater=f['Original water']&&f['Traced water']&&f.Live;
+ const modes=[['Lighting','Native','Traced'],['Gameplay','Gameplay','Gameplay']];
+ if(f.Live)modes.push(['Offscreen shadows','Live','Visibility']);
+ if(hasWater)modes.push(['Water','Original water','Traced water']);
+ if(f.Emitters)modes.push(['Emitters','Traced','Emitters']);
+ if(f.Emitters&&f['Surface matches'])modes.push(['Surface matches','Emitters','Surface matches']);
+ if(f['Opaque blades'])modes.push(['Thin grass','Opaque blades','Visibility']);
+ if(mode>=modes.length)mode=0;
+ tabs('nav',data.map(d=>d[0]),index,i=>{index=i;mode=1;show()});
+ tabs('#modes',modes.map(m=>m[0]),mode,i=>{mode=i;show()});
+ const [,a,b]=modes[mode];
+ $('#native').src=f[a];$('#traced').src=f[b];$('#native').alt=a;$('#traced').alt=b;
+ $('#left').textContent=mode===2?'Current geometry':a;
+ $('#right').textContent=mode===2?'With retained geometry':b;
+ for(const el of document.querySelectorAll('figure :is(i,input,span),#native'))el.hidden=mode===1;
+ $('small').textContent='Frame '+frame+'   ·   Sun 3840 × 2160   ·   GI '+w+' × '+h;
+ $('p').textContent=[
+ 'Drag the divider or use the arrow keys. Both views use the same frame and display curve before sky, transparent effects, color processing and HUD. The traced house also uses automatic exposure.',
+ 'Finished frame with traced lighting on supported surfaces. Some forward effects and the HUD still use the game’s renderer.',
+ 'Black means blocked. Retaining previously seen geometry darkened '+change.toLocaleString('en-US')+' pixels by at least 3 of 255 levels. No pixels brightened by that amount. Both masks use identical sun rays.',
+ 'Both captures use the same traced land and camera. Only the water pass changes. This view comes before the final color processing and HUD.'
+ ][mode];
+ if(b==='Emitters')$('p').textContent='The mask shows visible material emission. Only matched, sampled surfaces contribute to other objects. It excludes reflected light and the directional beam.';
+ if(b==='Surface matches')$('p').textContent='Green marks an emitting triangle at the measured depth. Red means no match, yellow means a dark patch, blue means an unmarked surface, and magenta means a shadow proxy. Black pixels have no emission to check.';
+ if(a==='Opaque blades')$('p').textContent='Same sun, camera, cutout masks and retained geometry. A single blade transmits up to 25% of direct light. Overlapping and angled blades transmit less. Black means fully blocked.';
+ $('footer').replaceChildren();
+ for(const [k,url] of Object.entries(f)){const link=document.createElement('a');link.textContent=k+' ↗';link.href=url;link.target='_blank';$('footer').append(link)}
+}
+$('input').oninput=e=>$('figure').style.setProperty('--p',e.target.value+'%');
+show()
+</script></html>
