@@ -52,6 +52,10 @@ with tempfile.TemporaryDirectory() as folder:
         if name == "history" and args.gpu:
             exe = Path(folder) / ("history.exe" if os.name == "nt" else "history")
             cc = shlex.split(os.environ.get("CC", "clang"))
+            lights = exe.with_name("lights" + exe.suffix)
+            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_world_lights.c"),
+                                 "-o", str(lights)], check=True)
+            subprocess.run([lights], check=True)
             lib = "-lvulkan-1" if os.name == "nt" else "-lvulkan"
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_ray_history.c"),
                                  lib, "-o", str(exe)], check=True)

@@ -301,7 +301,11 @@ is unavailable. The dark test suppresses this source as well.
  The matched instanced point-light draw supplies up to 1024 positive
 emitters per frame. The transport pass evaluates distance attenuation
 and a finite visibility ray to each in-range source, including secondary
-diffuse hits. A source must be submitted before the deferred pass. This
+diffuse hits. For 128 or more sources, a stackless tree skips whole
+groups whose bounding boxes exclude the hit. Set
+`LARECOMP_WORLD_LIGHT_TREE=0` for exhaustive lookup or 1 to force
+the tree above four lights. The `--gpu` suite also checks the CPU
+layout against exhaustive sphere membership. A source must be submitted before the deferred pass. This
 does not reconstruct secondary glossy paths or arbitrary emissive meshes.
 For a source-off control, capture a nonzero sun dump frame with relighting
 and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.

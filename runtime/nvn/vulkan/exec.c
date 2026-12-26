@@ -7414,10 +7414,11 @@ static void remember_exterior(Range material) {
         atomic_store(&world_exterior, ((vk_frame_counter()+1)<<3) | (unsigned)channel);
 }
 
+#include "world_lights.h"
 static struct {
     uint64_t frame;
     unsigned count;
-    float lights[1024][8];
+    WorldLight lights[1024];
 } world_emitters;
 
 // The matched instanced point volumes store world matrices in CB13
@@ -12292,19 +12293,27 @@ static void ssgi_apply(TexBackend *tb) {
         }
         unsigned nlights=world_relight && !gtao_env("LARECOMP_WORLD_DARK_TEST",0) &&
             gtao_env("LARECOMP_WORLD_LOCAL",1) && world_emitters.frame==vk_frame_counter()+1 ? world_emitters.count : 0;
+        unsigned nrows=nlights;
         if (nlights) {
-            TexBackend *lights=post_image_f(30,2,1024,VK_FORMAT_R32G32B32A32_SFLOAT);
-            VkSpan data=vk_transient_copy(world_emitters.lights,nlights*8*sizeof(float),16);
+            WorldLight *rows=world_emitters.lights;
+            if (nlights>4 && gtao_env("LARECOMP_WORLD_LIGHT_TREE",nlights>=128)) {
+                static WorldLight tree[2048], scratch[1024];
+                memcpy(scratch,rows,nlights*sizeof(*rows));
+                nrows=world_light_tree(tree,0,scratch,nlights);
+                rows=tree;
+            }
+            TexBackend *lights=post_image_f(30,2,2048,VK_FORMAT_R32G32B32A32_SFLOAT);
+            VkSpan data=vk_transient_copy(rows,nrows*sizeof(*rows),16);
             VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
-                                    .imageExtent={2,nlights,1}};
+                                    .imageExtent={2,nrows,1}};
             vk_full_barrier(cb);
             rec_CmdCopyBufferToImage(cb,data.buf,lights->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
             src[6]=post_view(lights);
         }
         if (world_relight && vk_frame_counter()%120==0)
-            LOG("[world] transport frame %llu sun %.6f %.6f %.6f power %.4f %.4f %.4f emitters %u\n",
+            LOG("[world] transport frame %llu sun %.6f %.6f %.6f power %.4f %.4f %.4f emitters %u rows %u\n",
                 (unsigned long long)vk_frame_counter(),world_pc[20],world_pc[21],world_pc[22],
-                world_pc[24],world_pc[25],world_pc[26],nlights);
+                world_pc[24],world_pc[25],world_pc[26],nlights,nrows);
         int saved = post_nearest_count;
         post_nearest_count = 2;
         if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) vk_ray_remember_color(gtao.depth,ssgi.albedo,pc);
@@ -12314,8 +12323,8 @@ static void ssgi_apply(TexBackend *tb) {
         world_pc[27] = temporal ? (float)((frame * 2654435761u) & 0xffffu) / 65536.f : 0;
         post_pc_big = world_pc;
         float paths=world_pc[29];
-        world_pc[29]=32.f*nlights+floorf(fminf(24.f,fmaxf(1.f,paths)));
-        // Bits 0-4 hold the path count, 5-15 the local emitter count.
+        world_pc[29]=32.f*nrows+floorf(fminf(24.f,fmaxf(1.f,paths)));
+        // Bits 0-4 hold the path count, 5-15 the light table row count.
         if (emission) world_pc[29]+=65536.f;
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
         world_pc[29]=paths;
