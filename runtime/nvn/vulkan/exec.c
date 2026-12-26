@@ -9046,6 +9046,7 @@ static void draw_(CmdRec *r, bool indexed) {
         // Its consumer gets the ray mask directly. Keep the scene depth
         // downsample and the independent local-light accumulation intact.
         if (vk_ray_world && vk_frame_counter() >= vk_world_from && last_hash == 0x99c5e7ff3288da74ull &&
+            vk_frame_counter()!=vk_world_pair &&
             st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->format == 1) {
             static _Atomic bool reported;
             // The skipped pass also sampled an independent world-space
@@ -9125,7 +9126,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
     if (pr->world_point) {
         point_scene[0]=point_scene[1]=0;
-        if (!sw_cb && vk_frame_counter() >= vk_world_from) {
+        if (!sw_cb && vk_frame_counter() >= vk_world_from && vk_frame_counter()!=vk_world_pair) {
             vk_end_pass();
             // The local-light variant uses the same cb5 inverse and eye.
             // Provide them even when this light precedes the sun.
@@ -9419,7 +9420,7 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (pr->capture_slots == 9 && pr->world_kind == 3) {
             if (st.rt.depth && st.rt.depth->width == st.rt.depth->height && st.rt.depth->depth == 2 &&
                 (g_cur_fs_hash==0xf4080970ee5c99efull || g_cur_fs_hash==0xfa4971a4155efef0ull))
-                capture_row[2] = vk_frame_counter() >= vk_world_from ? 3 : 1;
+                capture_row[2] = vk_frame_counter() >= vk_world_from && vk_frame_counter()!=vk_world_pair ? 3 : 1;
         } else if (pr->capture_slots == 9) {
             unsigned tag = st.stencil_ref[0] & 255;
             capture_row[2] = (tag==0x15 || tag==0x16) ? 4 : 1;
@@ -9469,7 +9470,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
 #undef FTEX
-    if (lighting && sun_mask && pr->fi->ntex >= 8) {
+    if (lighting && sun_mask && pr->fi->ntex >= 8 && vk_frame_counter()!=vk_world_pair) {
         int slot = pr->world_inline ? 8 : 7;
         fii[slot].imageView = sun_mask;
         fii[slot].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -10767,7 +10768,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[40];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[42];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -12062,9 +12063,15 @@ static void gtao_mark(NvnTexture *target) {
 static void ssgi_apply(TexBackend *tb);
 // Two display-referred views of one immutable scene. Read them back only
 // at present, after the lighting command buffer has completed recording.
-static TexBackend *skin_pair[2];
+static TexBackend *skin_pair[2], *world_pair[2];
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
+    if (world_pair[0] && world_pair[1]) {
+        renderer_save_texture_tex(world_pair[0],"build/pair_native.png");
+        renderer_save_texture_tex(world_pair[1],"build/pair_traced.png");
+        world_pair[0]=world_pair[1]=NULL;
+        LOG("[world] paired deferred lighting at %llu\n",(unsigned long long)vk_world_pair);
+    }
     if (live_dump) {
         renderer_save_texture_tex(live_dump, "build/current.png");
         live_dump=NULL;
@@ -12483,7 +12490,18 @@ static void ssgi_apply(TexBackend *tb) {
             pc[30]=debug;
         }
         if (!world_relight) a[5]=a[0]; // never bind the live render target as its own input
+        // The diagnostic frame alone retains native cascades and probes.
+        // Read the same target before and after the zero-weight replacement.
+        bool pair=frame==vk_world_pair && world_relight && !pc[30];
+        if (pair) {
+            world_pair[0]=post_image(40,tb->width,tb->height);
+            post_pass(cb,"bounce_view.frag",&lit,1,world_pair[0],NULL,false);
+        }
         post_pass_ex(cb, "world_apply.frag", a, 8, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        if (pair) {
+            world_pair[1]=post_image(41,tb->width,tb->height);
+            post_pass(cb,"bounce_view.frag",&lit,1,world_pair[1],NULL,false);
+        }
         post_pc_big=NULL;
         post_nearest_count = saved;
         static int logged;

@@ -225,7 +225,7 @@ static RayBuffer capture;
 static uint64_t captured_seq;
 static bool refresh;
 bool vk_ray_sun, vk_ray_ao, vk_ray_world;
-uint64_t vk_world_from;
+uint64_t vk_world_from, vk_world_pair = UINT64_MAX;
 static bool initialized;
 static bool world_init(void);
 static uint64_t world_build(const float *camera);
@@ -248,6 +248,7 @@ void vk_ray_capture_init(void) {
     vk_ray_sun = ENV("LARECOMP_RAY_SUN") && atoi(ENV("LARECOMP_RAY_SUN"));
     if (ENV("LARECOMP_RAY_WORLD") && atoi(ENV("LARECOMP_RAY_WORLD")) && g_vk.gs) {
         if (world_init()) {
+            if (ENV("LARECOMP_WORLD_PAIR")) vk_world_pair = strtoull(ENV("LARECOMP_WORLD_PAIR"),NULL,10);
             vk_world_from = ENV("LARECOMP_SUN_FROM") ? strtoull(ENV("LARECOMP_SUN_FROM"), NULL, 10) : 0;
             vk_ray_world = vk_ray_sun = true;
             vk_ray_ao = false;

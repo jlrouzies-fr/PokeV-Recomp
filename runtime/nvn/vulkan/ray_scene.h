@@ -12,6 +12,6 @@ bool vk_ray_capture_due(uint64_t frame);
 void vk_ray_scene_reset(void);
 
 extern bool vk_ray_world;
-extern uint64_t vk_world_from;
+extern uint64_t vk_world_from, vk_world_pair;
 uint64_t vk_ray_vertices(void);
 uint32_t vk_ray_history_first(void);

@@ -147,6 +147,14 @@ if args.log:
         assert rgb.getextrema() == ((0, 255),) * 3
         r, g, b = rgb.split()
         assert r.tobytes() == g.tobytes() == b.tobytes()
+    if "[world] paired deferred lighting at " in log:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        with Image.open(folder / "pair_native.png") as original, Image.open(folder / "pair_traced.png") as traced:
+            assert original.size == traced.size
+            assert tuple((n + 1) // 2 for n in original.size) == rgb.size
+            assert ImageChops.difference(original.convert("RGB"), traced.convert("RGB")).getbbox()
+            print("Paired lighting views", traced.size)
     if args.history:
         rows = re.findall(r"retained (\d+)/(\d+) index-misses (\d+)", log)
         assert any(int(n) > 0 for n, cap, misses in rows), "No offscreen geometry retained"

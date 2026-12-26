@@ -269,6 +269,15 @@ frames. Other rendering paths may still use the base renderer.
 
 For outdoor validation enable Vulkan validation, set `LARECOMP_SUN_FROM`
 to a frame after loading and `LARECOMP_SUN_DUMP` to a later frame.
+For a matched comparison set `LARECOMP_WORLD_PAIR` to the same positive
+frame as the dump, with isolated lighting on and debug views off. On that
+frame only, native cascades, point volumes and the deferred probe run
+normally for the reference. The renderer saves the opaque scene before
+and after replacing the lit RGB, both using the same display curve.
+See `build/pair_native.png` and `build/pair_traced.png`. Both omit the
+later sky, forward draws, post-processing and HUD. These captures cannot
+measure frame cost since they execute both lighting paths and read back
+the results.
 
 In isolated mode, geometry pixels get visible direct sunlight and diffuse
 bounces. The two verified outdoor variants use color alpha for roughness,
