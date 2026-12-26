@@ -274,6 +274,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
+| `LARECOMP_WORLD_VARIANCE` | 0 | Adapt isolated temporal history and spatial filtering to luminance variance, requires temporal accumulation |
 | `LARECOMP_WORLD_FULL_SUN` | 0 | Match directional shadow rays to the full depth buffer in isolated mode without increasing diffuse or glossy ray counts |
 | `LARECOMP_WORLD_FULL` | 0 | In isolated mode trace at the full depth-buffer size. This quadruples the number of ray origins and increases memory usage |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
@@ -365,6 +366,14 @@ of source ranges covering the eye and those intersecting a sphere of
 radius 72 m around it. Neither indicates visibility at a given surface.
 `LARECOMP_WORLD_LIGHT_DUMP=1` logs source positions, ranges, and
 radiometric parameters on the sun dump frame.
+
+In isolated mode, `LARECOMP_WORLD_VARIANCE=1` reuses the unused AO
+channel for a running estimate of luminance variance. Diffuse and glossy
+histories are independent. High relative variance permits longer history
+and wider neighborhood clipping. An additional spatial pass only filters
+the displayed estimate, leaving the reprojected samples untouched.
+Disocclusion rejection still uses depth, normal, and material agreement.
+Animation without object motion vectors can leave some lag.
 
 The first glossy segment samples visible GGX normals in stretched
 view space. Fresnel and the correlated Smith masking ratio weight its

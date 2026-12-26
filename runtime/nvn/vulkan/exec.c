@@ -12460,7 +12460,8 @@ static void ssgi_apply(TexBackend *tb) {
             reprojection[16]=(float)w;
             reprojection[17]=(float)h;
             reprojection[18]=valid ? 1.f : 0.f;
-            reprojection[19]=room_active?.96f:.82f;
+            bool variance=world_relight && gtao_env("LARECOMP_WORLD_VARIANCE",0);
+            reprojection[19]=(variance ? -1.f : 1.f)*(room_active?.96f:.82f);
             previous_room=room_active;
             previous_full=world_full;
             TexBackend *out=post_image_f(24+k,hw,hh,fmt);
@@ -12473,7 +12474,7 @@ static void ssgi_apply(TexBackend *tb) {
             if (reflection) {
                 bool reuse=valid && last_gloss==frame;
                 reprojection[18]=reuse;
-                reprojection[19]=room_active?.95f:.8f;
+                reprojection[19]=(variance ? -1.f : 1.f)*(room_active?.95f:.8f);
                 history[0]=post_view(reflection);
                 history[2]=reuse ? post_view(post_image_f(37-k,hw,hh,fmt)) : history[0];
                 reflection=post_image_f(36+k,hw,hh,fmt);
@@ -12485,6 +12486,20 @@ static void ssgi_apply(TexBackend *tb) {
             last=frame+1; width=w; height=h; previous_sky=world_sky_mix; previous_relight=world_relight;
             raw=out;
             post_pc_big=pc;
+            if (variance) {
+                // Filter a display copy only. Never feed spatial blur back
+                // into temporal history or the variance will collapse.
+                pc[20]=-4;
+                f[0]=post_view(raw);
+                raw=post_image_f(9,hw,hh,fmt);
+                post_pass(cb,"world_filter.frag",f,2,raw,NULL,false);
+                if (reflection) {
+                    pc[20]=-2;
+                    f[0]=post_view(reflection);
+                    reflection=post_image_f(35,hw,hh,fmt);
+                    post_pass(cb,"world_filter.frag",f,2,reflection,NULL,false);
+                }
+            }
         }
         pc[21]=strength;
         // Traced sky visibility already accounts for blocked directions.
