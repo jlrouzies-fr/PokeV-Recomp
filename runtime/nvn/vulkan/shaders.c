@@ -292,23 +292,6 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texture(t, uv); }\n";
     }
-    if (!strcmp(name, "world_air.frag")) {
-        *stage = STAGE_FRAGMENT;
-        return
-            "#version 460\n"
-            "layout(push_constant) uniform Air {vec4 source;vec4 extinction;} pc;\n"
-            "layout(location=0) out vec4 value;\n"
-            "void main(){\n"
-            "    value=vec4(0.);\n"
-            "    if(pc.source.w<=0.)return;\n"
-            "    float mu=max(1e-5,floor(gl_FragCoord.x)/256.);\n"
-            "    vec3 a=pc.extinction.xyz/mu, b=pc.extinction.xyz/pc.source.w;\n"
-            "    // Integral of exp(-a*t-b*(1-t)) from ground to space.\n"
-            "    vec3 delta=abs(a-b);\n"
-            "    vec3 factor=mix((1.-exp(-delta))/max(delta,vec3(1e-5)),1.-.5*delta,lessThan(delta,vec3(.001)));\n"
-            "    value=vec4(pc.source.rgb*a*exp(-min(a,b))*factor,1.);\n"
-            "}\n";
-    }
     if (!strcmp(name, "world_weather.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -558,12 +541,16 @@ static const char *builtin_src(const char *name, int *stage) {
             "    }\n"
             "    return sum;\n"
             "}\n"
+            "vec3 airRow(int i,int row,float f){\n"
+            "    return mix(texelFetch(scattered,ivec2(i,row),0).rgb,texelFetch(scattered,ivec2(i+1,row),0).rgb,f);\n"
+            "}\n"
             "vec3 airLight(vec3 D,vec3 L){\n"
-            "    float t=clamp(D.y*256.,0.,256.);\n"
-            "    int i=min(255,int(t));\n"
-            "    float c=dot(D,L);\n"
-            "    return (3./(16.*3.14159265))*(1.+c*c)*mix(texelFetch(scattered,ivec2(i,0),0).rgb,\n"
-            "         texelFetch(scattered,ivec2(i+1,0),0).rgb,t-float(i));\n"
+            "    float u=clamp(D.y,0.,1.)*256.;\n"
+            "    int i=min(255,int(u));\n"
+            "    float f=u-float(i);\n"
+            "    float c=clamp(dot(D.xz,L.xz)*inversesqrt(max(1e-16,dot(D.xz,D.xz)*dot(L.xz,L.xz))),-1.,1.);\n"
+            "    vec3 a=airRow(i,0,f), b=airRow(i,1,f), d=airRow(i,2,f);\n"
+            "    return max(vec3(0.),a+b*c+d*(2.*c*c-1.));\n"
             "}\n"
             "// Balance the diffuse and rectangular sampling densities in solid angle.\n"
             "// The squared heuristic bounds weights even when the surface touches glass.\n"

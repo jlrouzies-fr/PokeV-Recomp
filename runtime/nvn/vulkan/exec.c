@@ -7415,6 +7415,7 @@ static void remember_exterior(Range material) {
 }
 
 #include "world_lights.h"
+#include "world_air.h"
 static struct {
     uint64_t frame;
     unsigned count;
@@ -10783,7 +10784,7 @@ static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
                                 .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
-        if (i==30 || i==31) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (i==29 || i==30 || i==31) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
         d->format = f; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
@@ -11838,7 +11839,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         // scattered sunlight. Zero depth is the vacuum reference.
         float tau=world_relight ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_RAYLEIGH",0.f))) : 0.f;
         params_pc[15]=tau;
-        float air[32]={0};
+        float air[7]={0};
         if (tau>0.f && world_pc[21]>0.f) {
             const float wavelength[3]={680.f,550.f,440.f};
             for (int c=0;c<3;c++) {
@@ -11870,9 +11871,21 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         }
         world_air=normal;
         if (tau>0.f) {
-            post_pc_big=air;
-            TexBackend *scatter=post_image_f(29,257,1,VK_FORMAT_R32G32B32A32_SFLOAT);
-            post_pass(vk_cmd(),"world_air.frag",NULL,0,scatter,NULL,false);
+            static WorldSky sky;
+            static float previous[7];
+            static int last_orders;
+            int orders=(int)fminf(12.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_AIR_ORDERS",5)));
+            if (orders!=last_orders || memcmp(previous,air,sizeof(air))) {
+                world_sky(sky,air,orders);
+                memcpy(previous,air,sizeof(air));
+                last_orders=orders;
+            }
+            TexBackend *scatter=post_image_f(29,AIR_WIDTH,3,VK_FORMAT_R32G32B32A32_SFLOAT);
+            VkSpan data=vk_transient_copy(sky,sizeof(sky),16);
+            VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+                                    .imageExtent={AIR_WIDTH,3,1}};
+            vk_full_barrier(vk_cmd());
+            rec_CmdCopyBufferToImage(vk_cmd(),data.buf,scatter->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
             world_air=post_view(scatter);
         }
         post_pc_big=params_pc;

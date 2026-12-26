@@ -260,7 +260,8 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
 | `LARECOMP_WORLD_RELIGHT` | 0 | Replace lit opaque RGB with isolated ray-query sun and diffuse transport |
 | `LARECOMP_WORLD_RELIGHT_FROM` | 0 | First frame using isolated lighting |
-| `LARECOMP_WORLD_RAYLEIGH` | 0 | Vertical optical depth at 550 nm for single scattering in isolated mode (0–1) |
+| `LARECOMP_WORLD_RAYLEIGH` | 0 | Vertical optical depth at 550 nm in isolated mode (0–1) |
+| `LARECOMP_WORLD_AIR_ORDERS` | 5 | Atmospheric scatter orders (1–12), independent of the surface bounce limit |
 | `LARECOMP_WORLD_LOCAL` | 1 | Trace active point emitters at diffuse receivers and secondary hits in isolated mode |
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
@@ -294,10 +295,14 @@ Other layouts fall back to Lambertian diffuse. The old RGB has zero
 blend weight. With zero air density, misses return black. For nonzero optical depth,
 the renderer treats the directional source as incident solar irradiance
 above a plane-parallel atmosphere. Beer–Lambert attenuation reduces
-direct light. A 257-sample angular table integrates the same sunlight
-scattered once through the air. Upper-hemisphere rays reaching space
-apply the Rayleigh phase function to this table. It ignores ground
-curvature, aerosols and multiple scattering. The visible sky background
+direct light. The CPU tabulates first-order scattering analytically.
+Each subsequent order propagates radiance in 24 directions through 32
+optical layers, integrating the three azimuthal harmonics of the Rayleigh
+phase function. The cache key includes solar elevation, power, optical
+depth and order count. Upper-hemisphere rays that escape the BVH evaluate
+these harmonics from a 257×3 table. The atmosphere assumes a black lower
+boundary and ignores ground curvature, aerosols and polarization. Ground
+reflections within the scene still use the material path integrator. The visible sky background
 is separate. Setting the light power to zero also extinguishes the air.
 Native probes, weather mask, additive
 GI gain, post-process skin diffusion and AO are excluded. With `LARECOMP_WORLD_SKIP_NATIVE=1` (default), the two recognized

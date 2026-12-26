@@ -27,7 +27,7 @@ src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
 query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_air", "world_meter", "world_transmission", "world_gloss", "world_emission"):
+    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -58,6 +58,10 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_world_lights.c"),
                                  "-o", str(lights)], check=True)
             subprocess.run([lights], check=True)
+            air = exe.with_name("air" + exe.suffix)
+            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_world_air.c"),
+                                 "-lm", "-o", str(air)], check=True)
+            subprocess.run([air], check=True)
             lib = "-lvulkan-1" if os.name == "nt" else "-lvulkan"
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_ray_history.c"),
                                  lib, "-o", str(exe)], check=True)
