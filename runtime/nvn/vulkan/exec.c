@@ -11832,6 +11832,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         if (valid) memcpy(params_pc,atmosphere.rows,12*sizeof(float));
         if (world_relight) {
             uint64_t address=vk_ray_mesh_lights();
+            params_pc[10]=fminf(2.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_LOCAL_RADIUS",0)));
             // The first weather vector remains zero to disable the native mask.
             for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
         }

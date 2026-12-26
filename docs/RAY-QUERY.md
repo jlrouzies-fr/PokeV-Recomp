@@ -355,7 +355,13 @@ directional switch also switches off atmospheric scattering.
 The matched instanced point-light draw supplies up to 1024 positive
 emitters per frame. The transport pass evaluates distance attenuation
 and a finite visibility ray to each in-range source, including secondary
-diffuse hits. For 128 or more sources, a stackless tree skips whole
+diffuse hits. By default the source is a point. Set
+`LARECOMP_WORLD_LOCAL_RADIUS` to an assumed emitting radius in metres
+(0–2) to sample the sphere subtended at each receiver. The source
+range and attenuation parameters do not encode a known physical size.
+The ray stops at the near surface, with a solid-angle correction to
+preserve the irradiance on a facing diffuse plane. Up to four primary
+samples and one secondary sample per light are used. For 128 or more sources, a stackless tree skips whole
 groups whose bounding boxes exclude the hit. Set
 `LARECOMP_WORLD_LIGHT_TREE=0` for exhaustive lookup or 1 to force
 the tree above four lights. The `--gpu` suite also checks the CPU

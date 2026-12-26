@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as folder:
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
         if name == "bounce":
-            glossy = shader[shader.index("vec3 fresnel("):shader.index("vec3 localLight(")]
+            glossy = shader[shader.index("vec3 fresnel("):shader.index("float random01(inout uint state);")]
             glossy += shader[shader.index("float lightPdf("):shader.index("// Next-event estimation")]
         if name == "world":
             assert "original" not in shader and "binding=2" not in shader
@@ -100,13 +100,19 @@ layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 void main(){
     uint k=gl_LocalInvocationID.x;
     vec3 sum=vec3(0);
-    float disk=0.;
+    float disk=0.,lambert=0.,error=0.;
     const float pi=3.14159265;
     uvec4 source=uvec4(0u,floatBitsToUint(pi),floatBitsToUint(1.),0u);
     for(int i=0;i<256;i++){
         // Unit radiance disk at unit distance. The power heuristic should
         // integrate to sin^2(pi/4) across the two overlapping proposals.
         float u=(float(k*256u+uint(i))+.5)/32768.;
+        float t,scale;
+        float radius=.9;
+        vec3 axis=vec3(0,0,1);
+        vec3 L=sphereSample(axis,1.,radius,vec2(u,fract(219.33*u)),t,scale);
+        lambert+=L.z*scale;
+        error=max(error,max(abs(length(L)-1.),abs(length(t*L-axis)-radius)));
         float c=inversesqrt(1.+u);
         disk+=c/pi*emitterWeight(lightPdf(source,1.,1.+u,c),c/pi);
         if(u<.5){
@@ -123,6 +129,7 @@ void main(){
         }
     }
     Results(pc.outAddr).sums[k]=vec4(sum/256.,disk/256.);
+    Results(pc.outAddr).sums[k+128u]=vec4(lambert/256.,error,0.,0.);
 }
 """, encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
