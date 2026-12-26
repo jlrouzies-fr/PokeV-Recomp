@@ -10,12 +10,15 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
+parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
 parser.add_argument("--log", type=Path)
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
 args = parser.parse_args()
 if args.dark and not args.log:
     parser.error("--dark requires --log")
+if args.room and (not args.log or args.history):
+    parser.error("--room requires --log and is separate from the outdoor --history check")
 if args.history and not args.log:
     parser.error("--history requires --log")
 
@@ -24,7 +27,7 @@ src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
 query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_air"):
+    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_air", "world_meter"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -98,7 +101,13 @@ if args.log:
         assert total == sum(parts) and total <= capacity
         if min(parts) > 0:
             outdoor += 1
-    assert outdoor >= 2, "Need multiple outdoor frames with all geometry classes"
+    if args.room:
+        assert "[world] isolated sun transport frame" in log
+        apertures = re.findall(r"\[world\] sampling (\d+) apertures", log)
+        assert apertures and all(0 < int(n) <= 16 for n in apertures)
+        assert sum(int(row[4]) > 0 and int(row[5]) > 0 for row in counts) >= 2
+    else:
+        assert outdoor >= 2, "Need multiple outdoor frames with all geometry classes"
     from PIL import Image
     with Image.open(args.log.parent / "build" / "sun.png") as im:
         rgb = im.convert("RGB")
@@ -121,7 +130,7 @@ if args.log:
         colors = re.findall(r"albedo refreshed (\d+) retained (\d+)", log)
         assert any(int(a) and int(b) for a,b in colors), "No offscreen albedo reused"
     stats = re.findall(r"grass (\d+) actors (\d+) water-next (\d+)/(\d+)", log)
-    assert any(int(grass) and int(actor) for grass, actor, _, _ in stats)
+    assert any((args.room or int(grass)) and int(actor) for grass, actor, _, _ in stats)
     assert all(int(n) <= int(cap) for _, _, n, cap in stats)
     with Image.open(args.log.parent / "build" / "bounce.png") as im:
         assert im.size == rgb.size
@@ -136,5 +145,8 @@ if args.log:
     if cascades:
         assert all("cap=3" in line for line in cascades), "Native caster rasterized"
         print(len(cascades), "capture-only cascade draws")
-    print(outdoor, "outdoor samples with active geometry")
+    if args.room:
+        print(len(apertures), "indoor samples with window geometry")
+    else:
+        print(outdoor, "outdoor samples with active geometry")
 print("World shaders validated")

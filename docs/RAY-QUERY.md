@@ -250,13 +250,15 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_COLOR_CACHE` | 1 | Save verified diffuse albedo for offscreen hits |
 | `LARECOMP_SUN_RADIUS` | 0.005 | Sun disk radius as a slope |
 | `LARECOMP_WORLD_PATHS` | 6 | Diffuse paths per GI pixel, 1–24 |
-| `LARECOMP_WORLD_BOUNCES` | 2 | Secondary surfaces per path, 1–3 |
+| `LARECOMP_WORLD_BOUNCES` | 2 | Secondary surfaces per path, 1–6 |
 | `LARECOMP_WORLD_GI` | 0.7 | Indirect diffuse contribution |
 | `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
 | `LARECOMP_WORLD_RELIGHT` | 0 | Replace lit opaque RGB with isolated ray-query sun and diffuse transport |
 | `LARECOMP_WORLD_RELIGHT_FROM` | 0 | First frame using isolated lighting |
 | `LARECOMP_WORLD_RAYLEIGH` | 0 | Vertical optical depth at 550 nm for single scattering in isolated mode (0–1) |
 | `LARECOMP_WORLD_LOCAL` | 1 | Trace active point emitters at diffuse receivers and secondary hits in isolated mode |
+| `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
+| `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_DARK_TEST` | 0 | Zero sun power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
@@ -291,6 +293,35 @@ does not reconstruct secondary glossy paths or arbitrary emissive meshes.
 For a source-off control, capture a nonzero sun dump frame with relighting
 and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.
 This checks the raw bounce visualization independently of the final HUD.
+
+### House validation
+
+In the tested home interior the base directional channel is black. The
+forward scenery visible outside the windows reads a separate channel
+selected by its material. The renderer carries that selector forward
+one frame, then uses the current source direction and spectral RGB power.
+It does not read the room's baked illumination target. Use nonzero
+`LARECOMP_WORLD_RAYLEIGH` (tested at 0.1) to scatter daylight.
+
+The room is a cutaway. Rays escaping through its absent camera wall
+would flood the house with sunlight. Bounds of the matched curtain
+meshes define up to 16 approximate axis-aligned openings. The renderer
+tests rays against the scene BVH and samples the sky through these openings
+using both cosine and area samples. A power heuristic combines the two.
+This assumes disjoint windows and does not model transmission through
+the cloth. The exterior backdrop itself remains a forward draw.
+Unrecognized rooms or missing window submissions can still go dark.
+
+A 32 by 18 grid meters the geometric mean luminance of opaque surfaces
+from the path buffer, albedo and direct visibility. The meter targets
+18% gray, smooths changes and compresses highlights in the opaque pass.
+No energy is added to the transport. HUD and translucent effects are
+drawn later. For a fixed exposure comparison, set the room override.
+
+For a 4K check use 6 paths, 5 bounces, a fixed camera and at least 100
+frames after switching lighting. Check `tools/test_ray_world.py --room --log LOG`
+with Vulkan validation and a sun dump. Repeat with the dark test enabled
+and add `--dark`. The latter requires a completely black path buffer.
 
 The optional balance image stores linear fractions as UNORM8. Blue marks
 geometry. Red is the traced diffuse share (including any traced sky) of the composite luminance, and

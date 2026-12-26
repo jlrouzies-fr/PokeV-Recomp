@@ -7364,7 +7364,55 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 static VkImageView sun_mask;
 static float world_sky_mix;
 static bool world_relight;
+static bool room_active;
+static float room_exposure;
 static VkImageView world_air;
+// The exterior backdrop is a forward draw after deferred lighting. Its material
+// chooses a directional source with CB7[33].y, just as opaque geometry selects
+// a source by stencil. Carry the selector for one frame, never the lit color.
+static _Atomic uint64_t world_exterior;
+typedef struct { uint64_t frame; unsigned count; float bounds[16][8]; } Apertures;
+static Apertures window_set[2];
+
+// Forward drapes delimit the windows of the cutaway room. They bound the
+// sampling domain only. Visibility through the frame is tested in the BVH.
+static void remember_aperture(Range vertices, Range matrix, uint32_t stride) {
+    if (!vertices.addr || !matrix.addr || matrix.size<64 || stride<12 || stride>128 ||
+        vertices.size<3*stride || vertices.size%stride || vertices.size>4096*stride) return;
+    uint64_t frame=vk_frame_counter()+1;
+    Apertures *a=window_set+(frame&1);
+    if (frame!=a->frame) { a->frame=frame; a->count=0; }
+    if (a->count>=16) return;
+    float lo[3]={1e6f,1e6f,1e6f},hi[3]={-1e6f,-1e6f,-1e6f};
+    float m[16];
+    memcpy(m,(const void*)(uintptr_t)matrix.addr,sizeof m);
+    for (uint32_t i=0;i<vertices.size;i+=stride) {
+        float v[3];
+        memcpy(v,(const void*)(uintptr_t)(vertices.addr+i),sizeof v);
+        for (int j=0;j<3;j++) {
+            float x=m[j]*v[0]+m[4+j]*v[1]+m[8+j]*v[2]+m[12+j];
+            if (!(fabsf(x)<10000.f)) return;
+            lo[j]=fminf(lo[j],x); hi[j]=fmaxf(hi[j],x);
+        }
+    }
+    int axis=hi[0]-lo[0]<hi[2]-lo[2]?0:2;
+    float *out=a->bounds[a->count];
+    for (int i=0;i<3;i++) {
+        out[i]=(lo[i]+hi[i])*.5f;
+        out[4+i]=i==axis?0.f:(hi[i]-lo[i])*.5f;
+    }
+    out[3]=(float)axis;
+    out[7]=4.f*out[5]*out[6-axis];
+    if (out[7]>.01f && out[7]<100.f) a->count++;
+}
+
+static void remember_exterior(Range material) {
+    if (!material.addr || material.size < 34*16) return;
+    float channel=((const float *)(uintptr_t)material.addr)[33*4+1];
+    if (channel>=1.f && channel<=7.f && channel==floorf(channel))
+        atomic_store(&world_exterior, ((vk_frame_counter()+1)<<3) | (unsigned)channel);
+}
+
 static struct {
     uint64_t frame;
     unsigned count;
@@ -9688,6 +9736,16 @@ static void draw_(CmdRec *r, bool indexed) {
         material_frame = value && *value ? strtoll(value, NULL, 10) : 0;
         if (material_frame < 0) material_frame = 0;
     }
+    if (vk_ray_world && !sw_cb && !raster_discard && nruns && g_cur_fs_hash==0x15c005fc9b689651ull &&
+        st.attrib[0]==0x22 && pr->vi->out_mask==63 && pr->fi->ntex>0) {
+        NvnTexture *tex=shader_texture_object(1,&pr->fi->tex[0]);
+        const TexBackend *b=tex?tex->backend:NULL;
+        if (b && b->data_hash==0x771d13b95eebc64dull)
+            remember_aperture(st.vbuf[0],st.ubuf[0][7],st.stream[0][0]);
+    }
+    if (vk_ray_world && !raster_discard && nruns && g_cur_fs_hash==0x2167ceff47cc31a9ull &&
+        (st.stencil_ref[0]&255)==2 && pr->vi->out_mask==15 && pr->fi->ntex>=7)
+        remember_exterior(st.ubuf[1][4]);
     if (pr->world_point && !sw_cb && !raster_discard && nruns)
         remember_emitters(st.ubuf[0][10],st.ubuf[0][11],base_inst,inst);
     if (material_frame && !raster_discard && nruns && st.program &&
@@ -10626,10 +10684,10 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
     for (int i = 0; i < 32; i++)
         if (cache[i].p && cache[i].fs == fs && cache[i].kind == kind && cache[i].f == dsfmt && cache[i].cf == cfmt) return cache[i].p;
     if (!post_layout) {
-        VkDescriptorSetLayoutBinding b[7];  // (7: the water's - the others bind fewer)
-        for (uint32_t i = 0; i < 7; i++)
+        VkDescriptorSetLayoutBinding b[8];  // world transport includes the camera meter
+        for (uint32_t i = 0; i < 8; i++)
             b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
-        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 7, .pBindings = b};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 8, .pBindings = b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &post_set_layout));
         VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};  // (32 bytes but for GTAO's camera: 128)
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
@@ -10703,7 +10761,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[31];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[34];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -10718,7 +10776,7 @@ static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
                                 .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
-        if (i==30) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (i==30 || i==31) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
         d->format = f; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
@@ -11554,8 +11612,8 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     }
     rec_CmdBeginRendering(cb, &ri);
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
-    VkDescriptorImageInfo ii[7];  // (up to 7 inputs: the water's reflections take 7)
-    VkWriteDescriptorSet w[7];
+    VkDescriptorImageInfo ii[8];
+    VkWriteDescriptorSet w[8];
     for (int i = 0; i < n; i++) {
         ii[i] = (VkDescriptorImageInfo){post_mips_last && (i == 3 || i == 6) ? post_mip_sampler() : vk_default_sampler(i != 5 && i >= post_nearest_count), srcs[i],
                                         VK_IMAGE_LAYOUT_GENERAL};
@@ -11739,6 +11797,19 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         float params_pc[32]={0};
         world_relight=gtao_env("LARECOMP_WORLD_RELIGHT",0)>0 &&
                       (double)frame>=gtao_env("LARECOMP_WORLD_RELIGHT_FROM",0);
+        uint64_t exterior=atomic_load(&world_exterior);
+        unsigned channel=exterior&7;
+        Apertures *windows=window_set+(frame&1);
+        unsigned portals=0;
+        if (world_relight && channel && (exterior>>3)==frame && light->size>=(channel+2)*16 &&
+            dir[4]==0 && dir[5]==0 && dir[6]==0 && gtao_env("LARECOMP_WORLD_EXTERIOR",1)) {
+            const float *power=dir+4*(channel+1);
+            if (power[0]>=0 && power[1]>=0 && power[2]>=0 && isfinite(power[0]+power[1]+power[2])) {
+                portals=windows->frame==frame?windows->count:0;
+                if (portals) memcpy(world_pc+24,power,3*sizeof(float));
+                if (frame%120==0) LOG("[world] exterior source %u at %llu\n",channel,(unsigned long long)frame);
+            }
+        }
         if (world_relight && gtao_env("LARECOMP_WORLD_DARK_TEST",0)>0)
             memset(world_pc+24,0,3*sizeof(float));
         bool valid=!world_relight && atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
@@ -11770,6 +11841,19 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
             memset(params_pc+16,0,16*sizeof(float)); // use cached albedo only
         if (valid) in[3]=atmosphere.map;
         else atmosphere.map=normal;
+        room_active=portals>0;
+        room_exposure=portals ? exp2f(fminf(14.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_ROOM_EV",0)))) : 1.f;
+        if (portals) {
+            TexBackend *areas=post_image_f(31,2,16,VK_FORMAT_R32G32B32A32_SFLOAT);
+            VkSpan data=vk_transient_copy(windows->bounds,portals*8*sizeof(float),16);
+            VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+                                    .imageExtent={2,portals,1}};
+            vk_full_barrier(vk_cmd());
+            rec_CmdCopyBufferToImage(vk_cmd(),data.buf,areas->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+            atmosphere.map=in[3]=post_view(areas);
+            params_pc[11]=(float)portals;
+            if (frame%120==0) LOG("[world] sampling %u apertures\n",portals);
+        }
         world_air=normal;
         if (tau>0.f) {
             post_pc_big=air;
@@ -12213,6 +12297,14 @@ static void ssgi_apply(TexBackend *tb) {
         pc[20]=2;
         f[0]=post_view(filt);
         post_pass(cb, "world_filter.frag", f, 2, raw, NULL, false);
+        if (room_active) {
+            pc[20]=4;
+            f[0]=post_view(raw);
+            post_pass(cb,"world_filter.frag",f,2,filt,NULL,false);
+            pc[20]=8;
+            f[0]=post_view(filt);
+            post_pass(cb,"world_filter.frag",f,2,raw,NULL,false);
+        }
         world_pc[27]=strength;
         if (temporal) {
             // Previous-frame samples are only trusted on matching surfaces.
@@ -12220,14 +12312,16 @@ static void ssgi_apply(TexBackend *tb) {
             static uint64_t last;
             static uint32_t width,height;
             static float previous[16], eye[3], previous_sky;
-            static bool previous_relight;
+            static bool previous_relight, previous_room;
             float reprojection[32]={0};
             float dx=pc[16]-eye[0], dy=pc[17]-eye[1], dz=pc[18]-eye[2];
-            bool valid=last==frame && previous_relight==world_relight && previous_sky==world_sky_mix && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
+            bool valid=last==frame && room_active==previous_room && previous_relight==world_relight && previous_sky==world_sky_mix && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
                        ray_clip_transform(reprojection,previous,pc);
             reprojection[16]=(float)w;
             reprojection[17]=(float)h;
             reprojection[18]=valid ? 1.f : 0.f;
+            reprojection[19]=room_active?.96f:.82f;
+            previous_room=room_active;
             TexBackend *out=post_image_f(24+k,hw,hh,fmt);
             post_pc_big=reprojection;
             VkImageView history[4]={post_view(raw),post_view(meta),
@@ -12247,7 +12341,7 @@ static void ssgi_apply(TexBackend *tb) {
         pc[26]=tb->width;
         pc[27]=tb->height;
         pc[30]=gtao_env("LARECOMP_WORLD_DEBUG",0);
-        pc[31]=world_relight ? 1.f : 0.f;
+        pc[31]=world_relight ? room_exposure : 0.f;
         if (world_relight) {
             // Complete replacement of lit RGB on receivers. Alpha zero
             // discards the destination through the kind-7 blend equation.
@@ -12259,7 +12353,24 @@ static void ssgi_apply(TexBackend *tb) {
             if (!logged_relight) LOG("[world] isolated sun transport frame %llu\n",(unsigned long long)frame);
             logged_relight=true;
         }
-        VkImageView a[7] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),world_relight ? (ssgi.material ? ssgi.material : ssgi.albedo) : lit,sun_mask};
+        VkImageView a[8] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),world_relight ? (ssgi.material ? ssgi.material : ssgi.albedo) : lit,sun_mask};
+        a[7]=a[0];
+        if (room_active && world_relight && !ENV("LARECOMP_WORLD_ROOM_EV")) {
+            static uint64_t meter_frame;
+            bool reuse=meter_frame && meter_frame==frame;
+            TexBackend *meter=post_image_f(32+k,1,1,VK_FORMAT_R32_SFLOAT);
+            VkImageView sample[]={a[0],a[4],a[2],a[6],reuse ? post_view(post_image_f(33-k,1,1,VK_FORMAT_R32_SFLOAT)) : a[0]};
+            float constants[32]={0};
+            memcpy(constants,world_pc+24,3*sizeof(float));
+            constants[3]=reuse;
+            memcpy(constants+4,world_pc+20,3*sizeof(float));
+            post_pc_big=constants;
+            post_pass(cb,"world_meter.frag",sample,5,meter,NULL,false);
+            post_pc_big=pc;
+            meter_frame=frame+1;
+            a[7]=post_view(meter);
+            pc[31]=.5f;
+        }
         if (sun_dump && vk_ray_world) {
             bounce_dump=post_image(21,hw,hh);
             post_pass(cb,"bounce_view.frag",a,1,bounce_dump,NULL,false);
@@ -12268,11 +12379,11 @@ static void ssgi_apply(TexBackend *tb) {
             float debug=pc[30];
             pc[30]=-1.f;
             balance_dump=post_image(28,tb->width,tb->height);
-            post_pass(cb,"world_apply.frag",a,7,balance_dump,NULL,false);
+            post_pass(cb,"world_apply.frag",a,8,balance_dump,NULL,false);
             pc[30]=debug;
         }
         if (!world_relight) a[5]=a[0]; // never bind the live render target as its own input
-        post_pass_ex(cb, "world_apply.frag", a, 7, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        post_pass_ex(cb, "world_apply.frag", a, 8, tb, NULL, false, NULL, pc[30] ? 0 : 7);
         post_pc_big=NULL;
         post_nearest_count = saved;
         static int logged;
