@@ -11,7 +11,7 @@ src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
 query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view"):
+    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -24,6 +24,13 @@ with tempfile.TemporaryDirectory() as folder:
             assert "rayQueryConfirmIntersectionEXT" in shader
         if name == "world":
             assert "original" not in shader and "binding=2" not in shader
+
+    source = (root / "runtime/nvn/vulkan/ray.c").read_text(encoding="utf-8")
+    compute = source.split("static const char history_source[] =", 1)[1].split("static bool history_init", 1)[0]
+    path = Path(folder) / "history.comp"
+    path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', compute, re.M)), encoding="utf-8")
+    subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+    subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--log", type=Path)

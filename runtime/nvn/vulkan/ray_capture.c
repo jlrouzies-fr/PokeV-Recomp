@@ -297,9 +297,10 @@ char *world_vertex(const char *source, bool terrain) {
         strstr(source, "gl_Layer") || !strstr(source, terrain ? "out vec4 v1;" : "cb5[0]")) return NULL;
     static const char prefix[] =
         "layout(std140,set=0,binding=18) uniform RayRow {vec4 row;};\n"
+        "layout(location=10) flat out uint objectKey;\n"
         "layout(location=8) out vec4 world;\n"
         "layout(location=9) flat out uint enabled;\n"
-        "void main(){shellOriginal();enabled=uint(row.z);world=vec4(0);\n";
+        "void main(){shellOriginal();enabled=uint(row.z);world=vec4(0);objectKey=row.x>0.?uint(row.x)+uint(gl_InstanceIndex)*2654435761u:0u;\n";
     static const char inverse_camera[] =
         " if(enabled!=0u){\n"
         "  mat4 vp=mat4(uintBitsToFloat(cb5[0]),uintBitsToFloat(cb5[1]),uintBitsToFloat(cb5[2]),uintBitsToFloat(cb5[3]));\n"
@@ -319,7 +320,11 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
     if (!s) return NULL;
     int pos = snprintf(s, 8192,
         "#version 460\n"
+        "#extension GL_EXT_buffer_reference2 : require\n"
+        "#extension GL_EXT_buffer_reference_uvec2 : require\n"
         "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;\n"
+        "layout(buffer_reference,std430,buffer_reference_align=16) buffer Index {uvec4 entry[];};\n"
+        "layout(location=10) flat in uint objectKey[];\n"
         "layout(location=8) in vec4 world[]; layout(location=9) flat in uint enabled[];\n"
         "layout(set=0,binding=23,std430) buffer Mesh {uint count,cap,stats[14];uvec4 v[];} mesh;\n"
         "const int category=%d;\n", kind);
@@ -369,6 +374,18 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "  if(category==5)atomicAdd(mesh.stats[5],1u);\n"
         "  if(enabled[0]==4u)atomicAdd(mesh.stats[6],1u);\n"
         "  if(idx>=mesh.cap)return;\n"
+        "  if(category!=3&&objectKey[0]!=0u&&mesh.stats[12]!=0u){\n"
+        "   Index table=Index(uvec2(mesh.stats[8],mesh.stats[9]));\n"
+        "   uvec3 cell=uvec3(ivec3(floor((p[0]+p[1]+p[2])/12.)));\n"
+        "   uint key=objectKey[0]^(uint(gl_PrimitiveIDIn)*0x9e3779b9u)^(cell.x*73856093u)^(cell.y*19349663u)^(cell.z*83492791u);\n"
+        "   key^=key>>16;key*=0x7feb352du;key^=key>>15;key*=0x846ca68bu;key^=key>>16;key=max(1u,key);\n"
+        "   for(uint k=0;k<40;k++){\n"
+        "    uint slot=(key+k*(k+1)/2)&mesh.stats[12];\n"
+        "    uint old=atomicCompSwap(table.entry[slot].x,0u,key);\n"
+        "    if(old==0u||old==key){atomicExchange(table.entry[slot].y,idx+1u);break;}\n"
+        "    if(k==39u)atomicAdd(mesh.stats[7],1u);\n"
+        "   }\n"
+        "  }\n"
         " }\n"
         " mesh.v[3*idx]=uvec4(floatBitsToUint(p[0]),rgb);\n"
         " mesh.v[3*idx+1]=uvec4(floatBitsToUint(p[1]),opacity.x);\n"

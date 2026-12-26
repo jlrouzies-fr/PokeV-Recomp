@@ -182,17 +182,42 @@ can overlap. The counter reports submissions, not distinct meshes.
 Grass and actors are subsets of the totals. A sampled count over capacity
 logs `OVERFLOW` and excess writes are dropped.
 
+A GPU table keeps previously submitted static scenery (landscape and
+stencil class 1) within 72 m of the last camera, for up to 1,800 missed
+builds. It stores actual triangle positions, cutout coverage and color.
+The key combines vertex buffer, material, instance, primitive and a 4 m
+world cell. Geometry shaders claim a slot and publish the current source
+index. After a barrier a compute dispatch refreshes each occupied slot
+or emits its absent triangle into a separate three-million-primitive
+region before the BLAS build. The current frame always takes priority.
+Actor and cascade draws do not populate history. A reset, missing build
+or scene without cascade draws clears stale entries. The table is finite.
+Index misses and retained counts are logged alongside capture statistics.
+Wind and LOD changes can leave old silhouettes. The cache cannot supply
+geometry never submitted. A warm-up turn helps populate it.
+
+The outdoor cascade pass also read an animated cloud field. World mode
+uses that independent texture and its world-space transform for sun and
+secondary light transmission. The guest cascade depth and resolved
+shadow image are not inputs to those rays.
+
 The half-size GI pass samples cosine-weighted paths, testing visibility
 to the sun at secondary hits. It uses depth-verified G-buffer colors,
 then per-triangle material samples when available and a neutral fallback.
 It approximates sky fill and does not replace the original material BRDF
 or environment probes. Distance-weighted occlusion comes from first hits.
-A two-scale depth and normal filter precedes the full-size composite.
+A two-scale depth and normal filter precedes temporal reprojection.
+Each frame rotates the path sequence. Reprojection rejects inconsistent
+depth and normals, clamps to the current neighborhood and resets on
+resolution changes or skipped frames.
 World lighting replaces the optional GTAO and SSGI passes on supported
 frames. Other rendering paths may still use the base renderer.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
+| `LARECOMP_WORLD_HISTORY` | 1 | Cache static offscreen geometry on the GPU |
+| `LARECOMP_WORLD_WEATHER` | 1 | Attenuate sunlight under moving clouds |
+| `LARECOMP_WORLD_TEMPORAL` | 1 | Reproject diffuse lighting and proximity occlusion |
 | `LARECOMP_WORLD_RAYS` | 8 | Sun samples per visibility pixel, 1–32 |
 | `LARECOMP_SUN_RADIUS` | 0.016 | Sun disk radius as a slope |
 | `LARECOMP_WORLD_PATHS` | 6 | Diffuse paths per GI pixel, 1–24 |

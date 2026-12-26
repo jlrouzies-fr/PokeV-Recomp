@@ -8215,6 +8215,12 @@ static float world_pc[32];
 
 
 static TexBackend *sun_dump, *bounce_dump;
+static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
+static struct {
+    uint64_t frame;
+    float rows[32];
+    VkImageView map,params;
+} atmosphere;
 static void gtao_before_lighting(Prog *pr);
 static void gtao_mark(NvnTexture *target);
 static bool gtao_is_lighting(Prog *pr);
@@ -8936,6 +8942,19 @@ static void draw_(CmdRec *r, bool indexed) {
         if (vk_ray_world && vk_frame_counter() >= vk_world_from && last_hash == 0x99c5e7ff3288da74ull &&
             st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->format == 1) {
             static _Atomic bool reported;
+            // The skipped pass also sampled an independent world-space
+            // weather field. Retain its transmission, never its depth map.
+            NvnTexEntry *cloud = gtao_tex_entry(pr->fi,4);
+            Range weather = st.ubuf[1][0];
+            if (cloud && cloud->tex && weather.addr && weather.size >= 213*16 && !sw_cb) {
+                vk_end_pass();
+                VkImageView view = vk_view(cloud->tex,&cloud->view,cloud->has_view,false,TEXTYPE_2D);
+                if (view) {
+                    atmosphere.map=view;
+                    atmosphere.frame=vk_frame_counter()+1;
+                    memcpy(atmosphere.rows,(const float *)(uintptr_t)weather.addr+210*4,3*16);
+                }
+            }
             if (!atomic_exchange(&reported, true)) LOG("[world] native cascade resolve bypassed\n");
             SKIP(SK_DEBUG_SKIP);
             return;
@@ -9286,6 +9305,12 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (pr->capture_slots == 9) {
             unsigned tag = st.stencil_ref[0] & 255;
             capture_row[2] = (tag==0x15 || tag==0x16) ? 4 : 1;
+            // Keep only landscape and static scenery. Neither guest buffer
+            // pointers nor instance numbers alone identify a placed mesh.
+            if (tag == 1 || pr->world_kind == 0) {
+                uint64_t id = st.vbuf[0].addr ^ (g_cur_fs_hash >> 8);
+                capture_row[0] = (float)((id ^ (id >> 24)) & 0x7fffff) + 1.f;
+            } else capture_row[0] = 0;
         } else if (pr->capture_slots == 5) capture_row[2] = 2;
         else if (!pr->capture_mixed) capture_row[2] = 1;
         else if (pr->fi->ntex > 2) {
@@ -10612,7 +10637,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[22];  // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
+    static TexBackend img[27];  // 22-25: ping-pong diffuse and depth/normal history
+     // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
@@ -11636,13 +11662,26 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         world_pc[29] = gtao_env("LARECOMP_WORLD_PATHS", 6.f);
         world_pc[27] = gtao_env("LARECOMP_WORLD_GI", .7f);
     }
-    VkImageView in[] = {depth,normal,native};
+    VkImageView in[] = {depth,normal,native,normal,normal};
     TexBackend *dst = post_image(20,mw,mh);
     int nearest=post_nearest_count;
     post_nearest_count=3;
     const float *saved=post_pc_big;
+    if (vk_ray_world) {
+        TexBackend *params=post_image_f(26,4,1,VK_FORMAT_R32G32B32A32_SFLOAT);
+        float none[32]={0};
+        bool valid=atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
+        post_pc_big=valid ? atmosphere.rows : none;
+        if (valid) in[3]=atmosphere.map;
+        else atmosphere.map=normal;
+        post_pass(vk_cmd(),"world_weather.frag",NULL,0,params,NULL,false);
+        atmosphere.params=in[4]=post_view(params);
+        if (frame%120==0) LOG("[world] weather %d transform %g %g %g %g fade %g %g strength %g\n",
+            valid,post_pc_big[0],post_pc_big[1],post_pc_big[2],post_pc_big[3],post_pc_big[4],post_pc_big[5],post_pc_big[8]);
+        post_nearest_count=3;
+    }
     post_pc_big=pc;
-    post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 2 : 3,dst,NULL,false);
+    post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
@@ -11676,6 +11715,11 @@ static void gtao_before_lighting(Prog *pr) {
     const float *c = (const float *)(uintptr_t)cam->addr;
     extern void perfmon_set_camera(const float *pos, uint64_t frame);  // (the "[pc]" log line's camera: where it was)
     perfmon_set_camera(c + 19 * 4, frame);
+    if (vk_ray_world && frame < vk_world_from && frame == (uint64_t)gtao_env("LARECOMP_NATIVE_DUMP", -1)
+        && pr->fi->ntex >= 8 && !pr->world_inline) {
+        NvnTexEntry *entry = gtao_tex_entry(pr->fi,7);
+        if (entry && entry->tex && entry->tex->format == 1) sun_dump = entry->tex->backend;
+    }
     float *pc = gtao.pc;
     memcpy(pc, c + 12 * 4, 16 * sizeof(float));  // m0..m3
     memcpy(pc + 16, c + 19 * 4, 4 * sizeof(float));  // cam
@@ -11797,7 +11841,7 @@ void vk_save_skin_pair(uint64_t frame) {
         bounce_dump = NULL;
     }
     if (sun_dump) {
-        renderer_save_texture_tex(sun_dump, "build/sun.png");
+        renderer_save_texture_tex(sun_dump, vk_frame_counter() < vk_world_from ? "build/native.png" : "build/sun.png");
         sun_dump = NULL;
     }
     if (!skin_pair[0] || frame != skin_pair_frame) return;
@@ -11997,11 +12041,15 @@ static void ssgi_apply(TexBackend *tb) {
     VkImageView in[2] = {gtao.depth, lit};
     if (vk_ray_world && sun_mask && sss_normals) {
 
-        VkImageView src[3] = {gtao.depth,sss_normals,ssgi.albedo};
+        VkImageView src[5] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params};
         int saved = post_nearest_count;
         post_nearest_count = 2;
+        bool temporal = gtao_env("LARECOMP_WORLD_TEMPORAL",1) != 0;
+        uint64_t frame = vk_frame_counter();
+        float strength = world_pc[27];
+        world_pc[27] = temporal ? (float)((frame * 2654435761u) & 0xffffu) / 65536.f : 0;
         post_pc_big = world_pc;
-        post_pass(cb, "bounce.frag", src, 3, raw, NULL, false);
+        post_pass(cb, "bounce.frag", src, 5, raw, NULL, false);
         post_pc_big = pc;
         // A short two-scale bilateral filter keeps bounce and occlusion
         // on the same side of both depth and normal discontinuities.
@@ -12011,7 +12059,32 @@ static void ssgi_apply(TexBackend *tb) {
         pc[20]=2;
         f[0]=post_view(filt);
         post_pass(cb, "world_filter.frag", f, 3, raw, NULL, false);
-        pc[21]=world_pc[27];
+        world_pc[27]=strength;
+        if (temporal) {
+            // Previous-frame samples are only trusted on matching surfaces.
+            // A gap or resolution change seeds the new history from this frame.
+            static uint64_t last;
+            static uint32_t width,height;
+            static float matrices[32];
+            bool valid=last==frame && width==hw && height==hh;
+            int k=frame&1;
+            VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
+            TexBackend *meta=post_image_f(22+k,hw,hh,fmt);
+            TexBackend *out=post_image_f(24+k,hw,hh,fmt);
+            post_pass(cb,"world_surface.frag",src,2,meta,NULL,false);
+            memcpy(matrices,pc,16*sizeof(float));
+            if (!valid) memcpy(matrices+16,pc,16*sizeof(float));
+            post_pc_big=matrices;
+            VkImageView history[4]={post_view(raw),post_view(meta),
+                valid ? post_view(post_image_f(25-k,hw,hh,fmt)) : post_view(raw),
+                valid ? post_view(post_image_f(23-k,hw,hh,fmt)) : post_view(meta)};
+            post_pass(cb,"world_temporal.frag",history,4,out,NULL,false);
+            memcpy(matrices+16,pc,16*sizeof(float));
+            last=frame+1; width=hw; height=hh;
+            raw=out;
+            post_pc_big=pc;
+        }
+        pc[21]=strength;
         pc[22]=gtao_env("LARECOMP_WORLD_OCCLUSION",.74f);
         pc[26]=tb->width;
         pc[27]=tb->height;

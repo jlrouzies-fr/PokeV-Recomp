@@ -292,6 +292,14 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texture(t, uv); }\n";
     }
+    if (!strcmp(name, "world_weather.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(push_constant) uniform Weather {vec4 rows[4];} pc;\n"
+            "layout(location=0) out vec4 value;\n"
+            "void main(){value=pc.rows[int(gl_FragCoord.x)];}\n";
+    }
     if (!strcmp(name, "world.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -307,6 +315,19 @@ static const char *builtin_src(const char *name, int *stage) {
             "#define WORLD_MESH floatBitsToUint(pc.opts.zw)\n"
             "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
             WORLD_QUERY
+            "layout(binding=3) uniform sampler2D clouds;\n"
+            "layout(binding=4) uniform sampler2D weather;\n"
+            "float transmittance(vec3 P){\n"
+            "    vec4 tr=texelFetch(weather,ivec2(0),0);\n"
+            "    if(tr.x==0.)return 1.;\n"
+            "    vec2 fade=texelFetch(weather,ivec2(1,0),0).xy;\n"
+            "    float amount=texelFetch(weather,ivec2(2,0),0).x;\n"
+            "    vec2 uv=fract(P.xz*tr.xy+tr.zw);\n"
+            "    float t=textureLod(clouds,uv,0.).r;\n"
+            "    float d=distance(P,pc.eye.xyz);\n"
+            "    float a=clamp((fade.y-d)/max(.001,fade.y-fade.x),0.,1.);\n"
+            "    return mix(1.,t,clamp(amount*a,0.,1.));\n"
+            "}\n"
             "void main(){\n"
             "    ivec2 pixel=ivec2(gl_FragCoord.xy);\n"
             "    color=vec4(1.);\n"
@@ -336,7 +357,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "        vec3 dir=L+pc.opts.x*sqrt((float(i)+.5)/float(taps))*(cos(theta)*T+sin(theta)*B);\n"
             "        hits+=1.-sunlit(origin,dir);\n"
             "    }\n"
-            "    float visibility=1.-hits/float(taps);\n"
+            "    float visibility=(1.-hits/float(taps))*transmittance(P);\n"
             "    color=vec4(vec3(visibility),1.);\n"
             "}\n";
     }
@@ -355,6 +376,19 @@ static const char *builtin_src(const char *name, int *stage) {
             "#define WORLD_MESH floatBitsToUint(pc.opts.zw)\n"
             "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
             WORLD_QUERY
+            "layout(binding=3) uniform sampler2D clouds;\n"
+            "layout(binding=4) uniform sampler2D weather;\n"
+            "float transmittance(vec3 P){\n"
+            "    vec4 tr=texelFetch(weather,ivec2(0),0);\n"
+            "    if(tr.x==0.)return 1.;\n"
+            "    vec2 fade=texelFetch(weather,ivec2(1,0),0).xy;\n"
+            "    float amount=texelFetch(weather,ivec2(2,0),0).x;\n"
+            "    vec2 uv=fract(P.xz*tr.xy+tr.zw);\n"
+            "    float t=textureLod(clouds,uv,0.).r;\n"
+            "    float d=distance(P,pc.eye.xyz);\n"
+            "    float a=clamp((fade.y-d)/max(.001,fade.y-fade.x),0.,1.);\n"
+            "    return mix(1.,t,clamp(amount*a,0.,1.));\n"
+            "}\n"
             "layout(binding=2) uniform sampler2D albedo;\n"
             "void main(){\n"
             "    ivec2 pixel=ivec2(gl_FragCoord.xy);\n"
@@ -381,7 +415,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    float occlusion=0.;\n"
             "    Mesh mesh=Mesh(floatBitsToUint(pc.opts.zw));\n"
             "    mat4 vp=inverse(pc.invVP);\n"
-            "    float seed=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
+            "    float seed=fract(pc.dims.w+52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
             "    int taps=clamp(int(pc.opts.y),1,24);\n"
             "    for(int s=0;s<taps;s++){\n"
             "        float theta=6.283185*seed+float(s)*2.39996323;\n"
@@ -408,7 +442,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "            }\n"
             "            float nl=max(0.,dot(hN,L));\n"
             "            start=hit+.006*hN;\n"
-            "            if(nl>0.)nl*=sunlit(start,L);\n"
+            "            if(nl>0.)nl*=sunlit(start,L)*transmittance(hit);\n"
             "            throughput*=clamp(rho,vec3(0),vec3(.85));\n"
             "            sum+=throughput*(pc.dims.xyz*nl/3.141593+vec3(.08,.10,.14)*max(hN.y,0.));\n"
             "            if(b+1==bounces||max(max(throughput.r,throughput.g),throughput.b)<.02)break;\n"
@@ -430,6 +464,65 @@ static const char *builtin_src(const char *name, int *stage) {
             "void main(){\n"
             "    vec3 v=texelFetch(light,ivec2(gl_FragCoord.xy),0).rgb;\n"
             "    color=vec4(pow(max(v/(1.+v),vec3(0)),vec3(1./2.2)),1.);\n"
+            "}\n";
+    }
+    if (!strcmp(name, "world_surface.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D dep;\n"
+            "layout(binding=1) uniform sampler2D norms;\n"
+            "layout(location=0) out vec4 meta;\n"
+            "void main(){\n"
+            "    ivec2 p=min(ivec2(gl_FragCoord.xy*2.),textureSize(dep,0)-1);\n"
+            "    uvec3 b=uvec3(round(texelFetch(norms,p,0).rgb*255.));\n"
+            "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
+            "    vec3 n=vec3(e,1.-abs(e.x)-abs(e.y));\n"
+            "    if(n.z<0.)n.xy=(1.-abs(n.yx))*sign(n.xy);\n"
+            "    meta=vec4(normalize(n),texelFetch(dep,p,0).r);\n"
+            "}\n";
+    }
+    if (!strcmp(name, "world_temporal.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D light;\n"
+            "layout(binding=1) uniform sampler2D surface;\n"
+            "layout(binding=2) uniform sampler2D previous;\n"
+            "layout(binding=3) uniform sampler2D oldSurface;\n"
+            "layout(push_constant) uniform Reprojection {mat4 invVP;mat4 oldInvVP;} pc;\n"
+            "layout(location=0) out vec4 color;\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(light,0);\n"
+            "    color=texelFetch(light,p,0);\n"
+            "    vec4 meta=texelFetch(surface,p,0);\n"
+            "    if(meta.w<=0.)return;\n"
+            "    vec2 uv=(vec2(p)+.75)/vec2(size);\n"
+            "    vec4 clip=inverse(pc.oldInvVP)*(pc.invVP*vec4((uv*2.-1.)*vec2(1,-1),meta.w,1));\n"
+            "    if(clip.w<=0.)return;\n"
+            "    vec3 ndc=clip.xyz/clip.w;\n"
+            "    vec2 q=(ndc.xy*vec2(.5,-.5)+.5)*vec2(size)-.75;\n"
+            "    if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(size-1))))return;\n"
+            "    vec4 old=vec4(0);\n"
+            "    float weight=0.;\n"
+            "    for(int i=0;i<4;i++){\n"
+            "        ivec2 o=ivec2(i&1,i>>1), c=ivec2(q)+o;\n"
+            "        vec4 m=texelFetch(oldSurface,c,0);\n"
+            "        float dz=abs(m.w-ndc.z)/max(ndc.z,1e-6);\n"
+            "        vec2 w=mix(1.-fract(q),fract(q),vec2(o));\n"
+            "        float a=w.x*w.y*smoothstep(.72,.97,dot(meta.xyz,m.xyz))*(1.-smoothstep(.002,.016,dz));\n"
+            "        weight+=a;\n"
+            "        old+=a*texelFetch(previous,c,0);\n"
+            "    }\n"
+            "    if(weight<.02)return;\n"
+            "    vec4 lo=color,hi=color;\n"
+            "    for(int i=0;i<4;i++){\n"
+            "        ivec2 o=(i&1)==0?ivec2(1,0):ivec2(0,1);\n"
+            "        vec4 v=texelFetch(light,clamp(p+(i<2?o:-o),ivec2(0),size-1),0);\n"
+            "        lo=min(lo,v);hi=max(hi,v);\n"
+            "    }\n"
+            "    vec4 extent=(hi-lo)*.25+vec4(.018,.018,.018,.025);\n"
+            "    color=mix(color,clamp(old/weight,lo-extent,hi+extent),.82*min(1.,weight*1.6));\n"
             "}\n";
     }
     if (!strcmp(name, "world_filter.frag")) {

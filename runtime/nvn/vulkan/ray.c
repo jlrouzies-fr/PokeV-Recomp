@@ -228,7 +228,7 @@ bool vk_ray_sun, vk_ray_ao, vk_ray_world;
 uint64_t vk_world_from;
 static bool initialized;
 static bool world_init(void);
-static uint64_t world_build(void);
+static uint64_t world_build(const float *camera);
 static void world_present(uint64_t frame);
 static void world_reset(void);
 static _Atomic uint64_t target;
@@ -302,7 +302,7 @@ static uint64_t retire_seq;
 
 uint64_t vk_ray_scene_address(const float *camera) {
     if (!vk_ray_capture_frame || !(vk_ray_ao || vk_ray_sun)) return 0;
-    if (vk_ray_world) return world_build();
+    if (vk_ray_world) return world_build(camera);
     if (!ray_view_update(&current, vk_frame_counter() + 1, camera)) return 0;
     if (active.view.frame && ray_distance2(&active.view, &current) > 24 * 24) return 0;
     return active.address;
@@ -459,7 +459,11 @@ static struct {
     VkCommandPool pool;
     VkCommandBuffer clear, build, initialize;
     World scene;
-    RayBuffer instance, stats;
+    RayBuffer instance, stats, index, history;
+    VkPipelineLayout layout;
+    VkPipeline resolve;
+    bool retain;
+    float eye[4];
     uint64_t seq, sampled;
     bool built;
 } live;
@@ -467,6 +471,7 @@ static struct {
 static void world_reset(void) {
     initialized = live.built = false;
     live.seq = 0;
+    memset(live.eye,0,sizeof live.eye);
 }
 
 static void world_sync(VkCommandBuffer cmd) {
@@ -475,6 +480,77 @@ static void world_sync(VkCommandBuffer cmd) {
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                          0, 1, &b, 0, NULL, 0, NULL);
+}
+
+enum { HISTORY_SLOTS = 1u<<22, HISTORY_MAX = 3000000 };
+static const char history_source[] =
+    "#version 460\n"
+    "#extension GL_EXT_buffer_reference2 : require\n"
+    "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+    "layout(local_size_x=128) in;\n"
+    "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
+    "layout(buffer_reference,std430,buffer_reference_align=16) buffer Mesh {\n"
+    "    uint count,cap,stats[14];uvec4 v[];\n"
+    "};\n"
+    "layout(push_constant) uniform Params {\n"
+    "    uvec2 mesh,indexTable,history;\n"
+    "    uint first,capacity;\n"
+    "    vec4 eye;\n"
+    "} pc;\n"
+    "void main(){\n"
+    "    uint slot=gl_GlobalInvocationID.x;\n"
+    "    Data table=Data(pc.indexTable);\n"
+    "    uvec4 entry=table.v[slot];\n"
+    "    if(entry.x==0u)return;\n"
+    "    Mesh mesh=Mesh(pc.mesh);\n"
+    "    Data cache=Data(pc.history);\n"
+    "    bool fresh=entry.y!=0u;\n"
+    "    uint from=fresh?3u*(entry.y-1u):3u*slot;\n"
+    "    vec3 anchor=uintBitsToFloat(fresh?mesh.v[from].xyz:cache.v[from].xyz);\n"
+    "    // Expire on a scene transition, long absence or leaving the neighborhood.\n"
+    "    if(mesh.stats[3]==0u||distance(anchor,pc.eye.xyz)>72.||(!fresh&&entry.z>=1800u)){\n"
+    "        table.v[slot]=uvec4(0);\n"
+    "        return;\n"
+    "    }\n"
+    "    if(fresh){\n"
+    "        for(uint i=0;i<3;i++)cache.v[3u*slot+i]=mesh.v[from+i];\n"
+    "        table.v[slot]=uvec4(entry.x,0,0,0);\n"
+    "    }else{\n"
+    "        table.v[slot].z++;\n"
+    "        uint dst=atomicAdd(mesh.stats[11],1u);\n"
+    "        if(dst>=pc.capacity)return;\n"
+    "        for(uint i=0;i<3;i++)mesh.v[3u*(pc.first+dst)+i]=cache.v[from+i];\n"
+    "    }\n"
+    "}\n";
+
+static bool history_init(VkDevice dev) {
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
+    VkPipelineLayoutCreateInfo li = {.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .pushConstantRangeCount=1, .pPushConstantRanges=&range};
+    if (vkCreatePipelineLayout(dev,&li,NULL,&live.layout)!=VK_SUCCESS) return false;
+    VkShaderModule shader = vk_compile_glsl(history_source, STAGE_COMPUTE, "world history");
+    if (!shader) return false;
+    VkComputePipelineCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout=live.layout,
+        .stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage=VK_SHADER_STAGE_COMPUTE_BIT,
+                .module=shader, .pName="main"}};
+    VkResult r = vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,NULL,&live.resolve);
+    vkDestroyShaderModule(dev,shader,NULL);
+    return r==VK_SUCCESS &&
+        ray_buffer(&live.index, HISTORY_SLOTS*16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT, false) &&
+        ray_buffer(&live.history, HISTORY_SLOTS*TRI_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+}
+
+static void history_resolve(VkCommandBuffer cmd) {
+    struct {
+        VkDeviceAddress mesh,index,history;
+        uint32_t first,capacity;
+        float eye[4];
+    } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0}};
+    memcpy(pc.eye, live.eye, sizeof pc.eye);
+    vk_full_barrier(cmd);
+    rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.resolve);
+    rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof pc,&pc);
+    rec_CmdDispatch(cmd,HISTORY_SLOTS/128,1,1);
 }
 
 static bool world_init(void) {
@@ -487,7 +563,10 @@ static bool world_init(void) {
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, .pInheritanceInfo = &inherit};
     VkBufferUsageFlags input = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    if (!ray_buffer(&capture, WORLD_HEADER + (WORLD_MAX + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+    live.retain = !ENV("LARECOMP_WORLD_HISTORY") || atoi(ENV("LARECOMP_WORLD_HISTORY"));
+    if (live.retain && !history_init(dev)) goto fail;
+    uint32_t slots = live.retain ? WORLD_MAX + WATER_MAX + HISTORY_MAX : WORLD_MAX;
+    if (!ray_buffer(&capture, WORLD_HEADER + (slots + WATER_MAX) * TRI_BYTES, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) ||
         !ray_buffer(&live.stats, WORLD_HEADER, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true) ||
         !ray_buffer(&live.instance, sizeof(VkAccelerationStructureInstanceKHR), input, true)) goto fail;
@@ -499,12 +578,15 @@ static bool world_init(void) {
     if (vkAllocateCommandBuffers(dev, &ai, &live.initialize) != VK_SUCCESS ||
         vkBeginCommandBuffer(live.initialize, &begin) != VK_SUCCESS) goto fail;
     world_sync(live.initialize);
+    if (live.retain) vkCmdFillBuffer(live.initialize,live.index.buffer,0,VK_WHOLE_SIZE,0);
     vkCmdFillBuffer(live.initialize, capture.buffer, late, water_bytes, 0x7fc00000);
     if (vkEndCommandBuffer(live.initialize) != VK_SUCCESS) goto fail;
     if (vkAllocateCommandBuffers(dev, &ai, &live.clear) != VK_SUCCESS ||
         vkBeginCommandBuffer(live.clear, &begin) != VK_SUCCESS) goto fail;
     world_sync(live.clear);
-    uint32_t header[WORLD_HEADER/4] = {0, WORLD_MAX-WATER_MAX, [12] = WATER_MAX, [14] = 1};
+    uint32_t header[WORLD_HEADER/4] = {0, WORLD_MAX-WATER_MAX, [12] = WATER_MAX, [14] = live.retain ? HISTORY_SLOTS-1 : 0};
+    memcpy(header+10,&live.index.addr,sizeof live.index.addr);
+    if (live.retain) vkCmdFillBuffer(live.clear,capture.buffer,late+water_bytes,HISTORY_MAX*TRI_BYTES,0x7fc00000);
     vkCmdUpdateBuffer(live.clear, capture.buffer, 0, sizeof header, header);
     vkCmdFillBuffer(live.clear, capture.buffer, WORLD_HEADER, (WORLD_MAX-WATER_MAX)*TRI_BYTES, 0x7fc00000);
     VkBufferCopy tail = {late, late-water_bytes, water_bytes};
@@ -517,18 +599,22 @@ static bool world_init(void) {
         vkBeginCommandBuffer(live.build, &begin) != VK_SUCCESS) goto fail;
     world_sync(live.build);
     if (!ray_scene_build(live.build, &live.scene.blas, &live.scene.tlas, &live.instance,
-                         capture.addr + WORLD_HEADER, 16, WORLD_MAX, 0) || vkEndCommandBuffer(live.build) != VK_SUCCESS) goto fail;
+                         capture.addr + WORLD_HEADER, 16, slots, 0) || vkEndCommandBuffer(live.build) != VK_SUCCESS) goto fail;
     VkAccelerationStructureDeviceAddressInfoKHR address = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, .accelerationStructure = live.scene.tlas.handle};
     live.scene.address = ray_vkGetAccelerationStructureDeviceAddressKHR(dev, &address);
     if (!live.scene.address) goto fail;
-    LOG("[world] live BVH ready, %u primitive slots\n", WORLD_MAX);
+    LOG("[world] live BVH ready, %u primitive slots\n", slots);
     return true;
 fail:
     vkDestroyCommandPool(dev, live.pool, NULL);
     drop_world(&live.scene);
     ray_free(&live.instance);
     ray_free(&live.stats);
+    ray_free(&live.index);
+    ray_free(&live.history);
+    vkDestroyPipeline(dev,live.resolve,NULL);
+    vkDestroyPipelineLayout(dev,live.layout,NULL);
     ray_free(&capture);
     capture = (RayBuffer){0};
     memset(&live, 0, sizeof live);
@@ -537,9 +623,13 @@ fail:
 
 uint64_t vk_ray_vertices(void) { return capture.addr + WORLD_HEADER; }
 
-static uint64_t world_build(void) {
+static uint64_t world_build(const float *camera) {
     if (!initialized) return 0;
+    // A local light can request the acceleration structure before the
+    // directional pass supplies the camera. Use the last valid eye then.
+    if (camera) memcpy(live.eye, camera+16, 3*sizeof(float));
     if (!live.built) {
+        if (live.retain) history_resolve(vk_cmd());
         rec_CmdExecuteCommands(vk_cmd(), 1, &live.build);
         live.built = true;
     }
@@ -550,6 +640,7 @@ static void world_present(uint64_t frame) {
     if (live.seq && vk_completed_seq() >= live.seq) {
         if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, WORLD_HEADER) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
+            if (live.retain) LOG("[world] retained %u/%u index-misses %u%s\n",p[13],HISTORY_MAX,p[9],p[13]>HISTORY_MAX ? " OVERFLOW":"");
             LOG("[world] frame %llu triangles %u/%u terrain %u foliage %u other %u cascade %u grass %u actors %u water-next %u/%u%s\n",
                 (unsigned long long)live.sampled, p[0], p[1], p[2], p[3], p[4], p[5], p[7], p[8], p[6], p[12], p[0]>p[1] || p[6]>p[12] ? " OVERFLOW" : "");
         }
@@ -564,7 +655,7 @@ static void world_present(uint64_t frame) {
         live.seq = vk_pending_seq();
         live.sampled = frame;
     }
-    if (!initialized) rec_CmdExecuteCommands(vk_cmd(), 1, &live.initialize);
+    if (!initialized || !live.built) rec_CmdExecuteCommands(vk_cmd(), 1, &live.initialize);
     rec_CmdExecuteCommands(vk_cmd(), 1, &live.clear);
     live.built = false;
     initialized = true;
