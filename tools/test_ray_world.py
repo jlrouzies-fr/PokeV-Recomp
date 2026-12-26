@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory() as folder:
             assert "rayQueryConfirmIntersectionEXT" in shader
         if name == "bounce":
             glossy = shader[shader.index("vec3 fresnel("):shader.index("vec3 localLight(")]
+            glossy += shader[shader.index("float lightPdf("):shader.index("// Next-event estimation")]
         if name == "world":
             assert "original" not in shader and "binding=2" not in shader
 
@@ -81,6 +82,13 @@ with tempfile.TemporaryDirectory() as folder:
                 subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
                 if depth:
                     subprocess.run([exe, spv] + (["hidden"] if depth == "vec4(.8)" else []), check=True)
+            path = Path(folder) / "distribution.comp"
+            body = source.split("static const char distribution_source[] =", 1)[1].split("static bool history_init", 1)[0]
+            path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M)), encoding="utf-8")
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            for count in (0, 1, 127, 129, 1237, 4096, 5000):
+                subprocess.run([exe, spv, f"cdf{count}"], check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
@@ -92,7 +100,19 @@ layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 void main(){
     uint k=gl_LocalInvocationID.x;
     vec3 sum=vec3(0);
+    float disk=0.;
+    const float pi=3.14159265;
+    uvec4 source=uvec4(0u,floatBitsToUint(pi),floatBitsToUint(1.),0u);
     for(int i=0;i<256;i++){
+        // Unit radiance disk at unit distance. The power heuristic should
+        // integrate to sin^2(pi/4) across the two overlapping proposals.
+        float u=(float(k*256u+uint(i))+.5)/32768.;
+        float c=inversesqrt(1.+u);
+        disk+=c/pi*emitterWeight(lightPdf(source,1.,1.+u,c),c/pi);
+        if(u<.5){
+            float cosTheta=sqrt(1.-u);
+            disk+=hitWeight(lightPdf(source,1.,1./(1.-u),cosTheta),cosTheta/pi);
+        }
         vec2 xi=vec2((float(k)+.5)/128.,(float(i)+.5)/256.);
         for(int j=0;j<3;j++){
             float z=j==1?.25:1.;
@@ -102,7 +122,7 @@ void main(){
             if(D.z>0.)sum[j]+=weight.x;
         }
     }
-    Results(pc.outAddr).sums[k]=vec4(sum/256.,0.);
+    Results(pc.outAddr).sums[k]=vec4(sum/256.,disk/256.);
 }
 """, encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)

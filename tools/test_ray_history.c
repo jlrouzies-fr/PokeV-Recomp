@@ -29,8 +29,10 @@ int main(int argc, char **argv) {
     bool glow = argc == 3 && !strcmp(argv[2], "emission");
     bool finish = argc == 3 && !strcmp(argv[2], "finish");
     bool hidden = argc == 3 && !strcmp(argv[2], "hidden");
-    bool collision = argc == 3 && !gloss && !glow && !finish && !hidden;
-    bool history = !collision && !gloss;
+    bool cdf = argc == 3 && !strncmp(argv[2], "cdf", 3);
+    int entries = cdf ? atoi(argv[2]+3) : 0;
+    bool collision = argc == 3 && !gloss && !glow && !finish && !hidden && !cdf;
+    bool history = !collision && !gloss && !cdf;
     bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -101,7 +103,7 @@ int main(int argc, char **argv) {
     VkBufferDeviceAddressInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
     VkDeviceAddress start = vkGetBufferDeviceAddress(dev, &info);
     Params pc = {
-        .mesh = start, .index = start + 128 * 1024, .history = start + 160 * 1024, .first = 1, .capacity = FRAMES};
+        .mesh = start, .index = start + 128 * 1024, .history = start + 224 * 1024, .first = 1, .capacity = FRAMES};
     for (int i = 0; i < 4; i++)
         pc.relativeVP[i * 5] = 1;
     uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
@@ -117,8 +119,15 @@ int main(int argc, char **argv) {
     if (glow || finish) {
         mesh[19] = 0xff102030;
         mesh[23] = mesh[27] = UINT32_MAX;
-        if (glow) index[2] = 0x80abc000;
+        if (glow) { index[2] = 0x80abc000; pc.eye[3]=1.f; }
         if (finish) index[3] = 0x72778899;
+    }
+    if (cdf) {
+        index[3]=entries;
+        for (int i=0;i<4096;i++) {
+            float weight=i%23+1;
+            memcpy(index+4*(i+2)+2,&weight,sizeof weight);
+        }
     }
     FILE *f = fopen(argv[1], "rb");
     assert(f);
@@ -203,16 +212,28 @@ int main(int argc, char **argv) {
         CHECK(vkEndCommandBuffer(cmd));
         CHECK(vkQueueSubmit(q, 1, &submit, VK_NULL_HANDLE));
         CHECK(vkQueueWaitIdle(q));
-        if (gloss) {
+        if (cdf) {
+            unsigned count=entries>4096 ? 4096 : (unsigned)entries;
+            assert(index[5]==count);
+            float sum=0.f,total;
+            memcpy(&total,index+6,sizeof total);
+            for (unsigned i=0;i<count;i++) {
+                float actual;
+                sum+=i%23+1;
+                memcpy(&actual,index+4*(i+2)+3,sizeof actual);
+                assert(actual==sum);
+            }
+            assert(total==sum);
+        } else if (gloss) {
             // White furnace at alpha=1, F0=1 and N.V = 1 or 1/4.
             // Integral from 0 to 1 of x/(x + N.V). Last channel is a mirror.
             float result[128][4];
             memcpy(result, base, sizeof result);
-            double reference[] = {0.30685281944, 0.59764052189, 1.0};
-            for (int j = 0; j < 3; j++) {
+            double reference[] = {0.30685281944, 0.59764052189, 1.0, .5};
+            for (int j = 0; j < 4; j++) {
                 double mean = 0;
                 for (int i = 0; i < 128; i++) {
-                    assert(result[i][j] >= 0 && result[i][j] <= 1.00001);
+                    assert(result[i][j] >= 0 && result[i][j] <= (j==3 ? 2. : 1.00001));
                     mean += result[i][j] / 128.;
                 }
                 assert(mean > reference[j] - .001 && mean < reference[j] + .001);
@@ -235,7 +256,11 @@ int main(int argc, char **argv) {
             assert(mesh[13] == FRAMES && index[TABLE * 4 + 1] == FRAMES);
             if (glow) {
                 assert(index[TABLE * 4 + 3] == FRAMES + 1);
-                assert(mesh[19] == 0xfe102030 && mesh[23] == 0x80abc0 && mesh[27] == 255u);
+                assert(mesh[19] == 0xfe102030 && mesh[23] == 0x80abc0 && mesh[27] == 511u);
+                float area, power;
+                memcpy(&area,index+TABLE*4+9,sizeof area);
+                memcpy(&power,index+TABLE*4+10,sizeof power);
+                assert(index[TABLE*4+8]==0 && area==.25f && power>0.f);
                 assert(index[2] == 0x80abc010);
             }
             if (finish) {
@@ -246,7 +271,8 @@ int main(int argc, char **argv) {
             uint32_t material = (glow || finish) ? 0xfe778899u : 0x90778899u;
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
-                    assert(mesh[16 + i * 12 + j] == (j == 3 ? material : mesh[16 + j]));
+                    assert(mesh[16 + i * 12 + j] == (j == 3 ? material :
+                        (glow && j == 11) ? (((i+1u)<<8)|255u) : mesh[16+j]));
         } else if (test == 1 || (test == 2 && hidden)) {
             assert(mesh[13] == 1 && index[0] == 42);
             if (test == 2) assert(index[TABLE * 4 + 4] == 1);
@@ -268,8 +294,10 @@ int main(int argc, char **argv) {
         puts("GPU retained a previously visible triangle behind foreground depth");
     else if (finish)
         puts("GPU non-emissive material kept opaque through offscreen retention");
+    else if (cdf)
+        printf("GPU emitter distribution verified for %d sources\n", entries);
     else if (gloss)
-        puts("GPU GGX white furnace verified at normal and grazing incidence");
+        puts("GPU GGX white furnace and emitter MIS disk integral verified");
     else if (collision)
         puts("GPU displaced key, slot reuse and concurrent collisions verified");
     else

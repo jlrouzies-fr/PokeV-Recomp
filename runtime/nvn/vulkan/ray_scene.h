@@ -14,4 +14,5 @@ void vk_ray_scene_reset(void);
 extern bool vk_ray_world;
 extern uint64_t vk_world_from, vk_world_pair;
 uint64_t vk_ray_vertices(void);
+uint64_t vk_ray_mesh_lights(void);
 uint32_t vk_ray_history_first(void);

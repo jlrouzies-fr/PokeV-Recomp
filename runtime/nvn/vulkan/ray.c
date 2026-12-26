@@ -462,7 +462,7 @@ static struct {
     World scene;
     RayBuffer instance, stats, index, history;
     VkPipelineLayout layout;
-    VkPipeline resolve,hidden,color;
+    VkPipeline resolve,hidden,color,distribution;
     VkPipelineLayout color_layout;
     VkDescriptorSetLayout colors;
     bool retain;
@@ -575,7 +575,21 @@ static const char history_source[] =
     "        mesh.v[target].w=(mesh.v[target].w&0xffffffu)|0xfe000000u;\n"
     "        mesh.v[target+1].w=glow>>8;\n"
     "        mesh.v[target+2].w=finish;\n"
-    "        if(glow!=0u)atomicAdd(table.v[gl_NumWorkGroups.x*128u].w,1u);\n"
+    "        if(glow!=0u){\n"
+    "            uint base=gl_NumWorkGroups.x*128u;\n"
+    "            uint id=atomicAdd(table.v[base].w,1u);\n"
+    "            if(pc.eye.w>0.&&id<4096u){\n"
+    "                vec3 a=uintBitsToFloat(mesh.v[target].xyz);\n"
+    "                vec3 b=uintBitsToFloat(mesh.v[target+1].xyz)-a;\n"
+    "                vec3 c=uintBitsToFloat(mesh.v[target+2].xyz)-a;\n"
+    "                float area=.5*length(cross(b,c));\n"
+    "                uint g=glow>>8;\n"
+    "                vec3 rgb=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
+    "                float power=area*dot(rgb,vec3(.2126,.7152,.0722));\n"
+    "                table.v[base+2u+id]=uvec4(target,floatBitsToUint(area),floatBitsToUint(power),0u);\n"
+    "                mesh.v[target+2].w=finish|((id+1u)<<8);\n"
+    "            }\n"
+    "        }\n"
     "    }\n"
     "}\n";
 
@@ -684,6 +698,43 @@ void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surfac
     rec_CmdDispatch(cmd,HISTORY_SLOTS/128,1,1);
 }
 
+// One workgroup constructs a discrete distribution over the active
+// emissive triangles. Keep its header adjacent to the history counters.
+static const char distribution_source[] =
+            "#version 460\n"
+            "#extension GL_EXT_buffer_reference2 : require\n"
+            "#extension GL_EXT_buffer_reference_uvec2 : require\n"
+            "layout(local_size_x=128) in;\n"
+            "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
+            "layout(push_constant) uniform Params {uvec2 mesh,indexTable;} pc;\n"
+            "shared float laneSum[128];\n"
+            "void main(){\n"
+            "    Data lights=Data(pc.indexTable);\n"
+            "    uint lane=gl_LocalInvocationID.x;\n"
+            "    uint count=min(lights.v[0].w,4096u);\n"
+            "    uint span=(count+127u)/128u;\n"
+            "    uint first=lane*span,last=min(count,first+span);\n"
+            "    float sum=0.;\n"
+            "    for(uint i=first;i<last;i++)sum+=uintBitsToFloat(lights.v[i+2u].z);\n"
+            "    laneSum[lane]=sum;\n"
+            "    barrier();\n"
+            "    for(uint stride=1u;stride<128u;stride*=2u){\n"
+            "        float add=lane>=stride?laneSum[lane-stride]:0.;\n"
+            "        barrier();\n"
+            "        laneSum[lane]+=add;\n"
+            "        barrier();\n"
+            "    }\n"
+            "    float prefix=lane==0u?0.:laneSum[lane-1u];\n"
+            "    for(uint i=first;i<last;i++){\n"
+            "        prefix+=uintBitsToFloat(lights.v[i+2u].z);\n"
+            "        lights.v[i+2u].w=floatBitsToUint(min(prefix,laneSum[lane]));\n"
+            "    }\n"
+            "    if(lane==0u){\n"
+            "        lights.v[1].y=count;\n"
+            "        lights.v[1].z=floatBitsToUint(laneSum[127]);\n"
+            "    }\n"
+            "}\n";
+
 static bool history_init(VkDevice dev) {
     if (!color_init(dev)) return false;
     VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
@@ -706,8 +757,15 @@ static bool history_init(VkDevice dev) {
         r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,NULL,&live.hidden);
         vkDestroyShaderModule(dev,ci.stage.module,NULL);
     }
+    if (r!=VK_SUCCESS) return false;
+    if (ENV("LARECOMP_WORLD_MESH_LIGHTS") && atoi(ENV("LARECOMP_WORLD_MESH_LIGHTS"))) {
+        ci.stage.module=vk_compile_glsl(distribution_source,STAGE_COMPUTE,"mesh lights");
+        if (!ci.stage.module) return false;
+        r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,NULL,&live.distribution);
+        vkDestroyShaderModule(dev,ci.stage.module,NULL);
+    }
     return r==VK_SUCCESS &&
-        ray_buffer(&live.index, HISTORY_SLOTS*16+32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
+        ray_buffer(&live.index, HISTORY_SLOTS*16+32+4096*16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) &&
         ray_buffer(&live.history, HISTORY_SLOTS*TRI_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
 }
 
@@ -718,6 +776,7 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
         float eye[4],relativeVP[16];
     } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0}};
     memcpy(pc.eye, live.eye, sizeof pc.eye);
+    pc.eye[3]=live.distribution ? 1.f : 0.f;
     // A single well-conditioned projection for all stale casters. On a
     // singular view, keep nearby geometry rather than evicting it.
     float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc.eye[0],pc.eye[1],pc.eye[2],1};
@@ -736,6 +795,13 @@ static void history_resolve(VkCommandBuffer cmd,VkImageView depth) {
     }
     rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof pc,&pc);
     rec_CmdDispatch(cmd,HISTORY_SLOTS/128,1,1);
+    if (live.distribution) {
+        vk_full_barrier(cmd);
+        pc.index=vk_ray_mesh_lights();
+        rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.distribution);
+        rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,16,&pc);
+        rec_CmdDispatch(cmd,1,1,1);
+    }
 }
 
 static bool world_init(void) {
@@ -804,6 +870,7 @@ fail:
     vkDestroyDescriptorSetLayout(dev,live.colors,NULL);
     vkDestroyPipeline(dev,live.resolve,NULL);
     vkDestroyPipeline(dev,live.hidden,NULL);
+    vkDestroyPipeline(dev,live.distribution,NULL);
     vkDestroyPipelineLayout(dev,live.layout,NULL);
     ray_free(&capture);
     capture = (RayBuffer){0};
@@ -812,6 +879,7 @@ fail:
 }
 
 uint32_t vk_ray_history_first(void) { return WORLD_MAX + WATER_MAX; }
+uint64_t vk_ray_mesh_lights(void) { return live.distribution ? live.index.addr+HISTORY_SLOTS*16 : 0; }
 uint64_t vk_ray_vertices(void) { return capture.addr + WORLD_HEADER; }
 
 static uint64_t world_build(const float *camera,VkImageView depth) {
@@ -834,6 +902,11 @@ static void world_present(uint64_t frame) {
     if (live.seq && vk_completed_seq() >= live.seq) {
         if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, WORLD_HEADER+32) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
+            if (live.distribution) {
+                float power;
+                memcpy(&power,p+22,sizeof power);
+                LOG("[world] mesh lights %u/%u weight %.6g\n",p[21],p[19],power);
+            }
             if (live.retain && live.hidden) LOG("[world] occluded casters %u\n",p[20]);
             if (live.retain && (p[18] || p[19])) LOG("[world] emission refreshed %u published %u\n",p[18],p[19]);
             if (live.retain) LOG("[world] albedo refreshed %u retained %u\n",p[16],p[17]);

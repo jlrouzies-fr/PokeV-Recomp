@@ -11826,10 +11826,15 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
                 if (frame%120==0) LOG("[world] exterior source %u at %llu\n",channel,(unsigned long long)frame);
             }
         }
-        if (world_relight && gtao_env("LARECOMP_WORLD_DARK_TEST",0)>0)
+        if (world_relight && (gtao_env("LARECOMP_WORLD_DARK_TEST",0)>0 || !gtao_env("LARECOMP_WORLD_DIRECTIONAL",1)))
             memset(world_pc+24,0,3*sizeof(float));
         bool valid=!world_relight && atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
         if (valid) memcpy(params_pc,atmosphere.rows,12*sizeof(float));
+        if (world_relight) {
+            uint64_t address=vk_ray_mesh_lights();
+            // The first weather vector remains zero to disable the native mask.
+            for (int i=0;i<4;i++) params_pc[4+i]=(float)((address>>(16*i))&65535u);
+        }
         params_pc[12]=(float)vk_ray_history_first();
         bool sky_active=pr->world_probe && (double)frame>=gtao_env("LARECOMP_WORLD_SKY_FROM",0);
         world_sky_mix=sky_active ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_SKY",0.f))) : 0.f;
@@ -12340,6 +12345,25 @@ static void ssgi_apply(TexBackend *tb) {
         unsigned nrows=nlights;
         if (nlights) {
             WorldLight *rows=world_emitters.lights;
+            if (vk_frame_counter()%120==0 || sun_dump) {
+                unsigned nearby=0,inside=0;
+                for (unsigned i=0;i<nlights;i++) {
+                    const float *a=rows[i];
+                    float x=pc[16]-a[0],y=pc[17]-a[1],z=pc[18]-a[2];
+                    float d2=x*x+y*y+z*z;
+                    nearby+=d2<(a[3]+72.f)*(a[3]+72.f);
+                    inside+=d2<a[3]*a[3];
+                }
+                LOG("[world] light ranges intersecting 72m %u at eye %u submitted %u\n",nearby,inside,nlights);
+            }
+            if (sun_dump && gtao_env("LARECOMP_WORLD_LIGHT_DUMP",0)) {
+                LOG("[world] eye %.4f %.4f %.4f\n",pc[16],pc[17],pc[18]);
+                for (unsigned i=0;i<nlights;i++) {
+                    const float *a=rows[i];
+                    LOG("[world] emitter %u %.4f %.4f %.4f %.4f %.6g %.6g %.6g %.6g\n",
+                        i,a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
+                }
+            }
             if (nlights>4 && gtao_env("LARECOMP_WORLD_LIGHT_TREE",nlights>=128)) {
                 static WorldLight tree[2048], scratch[1024];
                 memcpy(scratch,rows,nlights*sizeof(*rows));

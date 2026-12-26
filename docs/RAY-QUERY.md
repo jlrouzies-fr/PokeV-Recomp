@@ -337,7 +337,21 @@ G-buffer takes priority for visible hits. This is a per-triangle
 approximation and offscreen changes are unknown until reobservation.
 Disable it for comparisons or rapidly animated sources. The dark test suppresses this source as well.
 
- The matched instanced point-light draw supplies up to 1024 positive
+With `LARECOMP_WORLD_MESH_LIGHTS=1`, a GPU scan builds a cumulative
+distribution over up to 4,096 cached emissive triangles. Weights are
+area times linear luminance. At each eligible path vertex, a sample
+on a triangle is tested against the BVH. Light and BRDF sampling
+use the power heuristic in solid angle. The terminal environment
+segment does not add another surface sample. Triangles outside the
+proposal set are still reachable by ordinary paths. Coverage can
+change as the cache is populated, including a one-frame delay for
+newly observed surfaces. Small or masked details can be missed.
+This requires history and emission. Disable direct sources separately
+with `LARECOMP_WORLD_DIRECTIONAL=0` and `LARECOMP_WORLD_LOCAL=0`
+to inspect the indirect contribution of emitting surfaces. The
+directional switch also switches off atmospheric scattering.
+
+The matched instanced point-light draw supplies up to 1024 positive
 emitters per frame. The transport pass evaluates distance attenuation
 and a finite visibility ray to each in-range source, including secondary
 diffuse hits. For 128 or more sources, a stackless tree skips whole
@@ -345,7 +359,12 @@ groups whose bounding boxes exclude the hit. Set
 `LARECOMP_WORLD_LIGHT_TREE=0` for exhaustive lookup or 1 to force
 the tree above four lights. The `--gpu` suite also checks the CPU
 layout against exhaustive sphere membership. A source must be submitted before the deferred pass. This
-does not reconstruct arbitrary emissive meshes.
+does not reconstruct arbitrary emissive meshes. A submitted source
+may be far outside the loaded scene. The log reports both the number
+of source ranges covering the eye and those intersecting a sphere of
+radius 72 m around it. Neither indicates visibility at a given surface.
+`LARECOMP_WORLD_LIGHT_DUMP=1` logs source positions, ranges, and
+radiometric parameters on the sun dump frame.
 
 The first glossy segment samples visible GGX normals in stretched
 view space. Fresnel and the correlated Smith masking ratio weight its
