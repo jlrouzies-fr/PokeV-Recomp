@@ -322,8 +322,34 @@ path, but return black before native lighting on matched depth pixels.
 The traced composite supplies the lighting there. Matched point volumes
 still supply their light data but discard their fragments after activation
 is known from the previous frame. The first frame can still execute them.
-Forward draws, water, sky and shading painted into albedo remain.
+Forward draws, the visible sky and shading painted into albedo remain.
+Water has a separate experimental override below.
 Set the switch to zero to run the original lighting before discarding it.
+
+### Traced water
+
+In isolated mode, `LARECOMP_WORLD_WATER=1` disables the screen and
+planar reflection paths. After the water draws it replaces newly written
+near-horizontal depth with dielectric reflection and refraction using
+the same scene and atmosphere as the opaque pass. Water intersections
+are ignored in these rays. Ripple normals come from a band of gravity
+waves filtered by the projected pixel footprint. Set
+`LARECOMP_WORLD_WAVES=0` for a flat interface.
+
+This is a single interface with a homogeneous medium, estimated RGB
+absorption and scattering coefficients in inverse metres, one visibility
+sample for single scattering, and direct sunlight on the bottom. Mirror
+hits use cached diffuse and emission with sun visibility. No local light
+paths, multiple internal reflections, foam or displacement yet. The depth
+test can miss shore pixels or accept other horizontal depth writes.
+Without a matching outdoor world pass the original surface stays.
+`LARECOMP_WORLD_WATER_PAIR=1` at the sun dump frame exports
+`water_before.png` and `water_after.png`. Both share the traced opaque
+scene. Run `tools/test_ray_world.py --log PATH --water visible` or
+`--water absent` for a control facing inland. With `--dark` the test
+also requires black at every changed pixel.
+
+### Emission and local lights
 
 `LARECOMP_WORLD_EMISSION=1` (default) carries the masked auxiliary
 material emission on recognized outdoor stencil-1 pixels into primary

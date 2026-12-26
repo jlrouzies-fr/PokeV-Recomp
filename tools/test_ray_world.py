@@ -13,8 +13,11 @@ parser.add_argument("--dark", action="store_true", help="Verify an isolated ligh
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
 parser.add_argument("--log", type=Path)
+parser.add_argument("--water", choices=("visible", "absent"), help="Require a paired water capture")
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
 args = parser.parse_args()
+if args.water and not args.log:
+    parser.error("--water requires --log")
 if args.dark and not args.log:
     parser.error("--dark requires --log")
 if args.room and (not args.log or args.history):
@@ -26,8 +29,10 @@ root = Path(__file__).resolve().parents[1]
 src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
 query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
+sky = (root / "runtime/nvn/vulkan/world_sky_glsl.h").read_text(encoding="utf-8")
+src = src.replace("            WORLD_SKY_GLSL", sky)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_emission"):
+    for name in ("world", "world_water", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -203,6 +208,23 @@ if args.log:
             if args.dark:
                 assert not traced.convert("RGB").getbbox(), "Residual light after replacing native RGB"
             print("Paired lighting views", traced.size)
+    if args.water:
+        from PIL import ImageChops
+        folder = args.log.parent / "build"
+        for phase in ("before", "after"):
+            assert f"saved build/water_{phase}.png" in log
+        with Image.open(folder / "water_before.png") as original, Image.open(folder / "water_after.png") as traced:
+            assert original.size == traced.size
+            assert f"[world] traced water {traced.width}x{traced.height}" in log
+            after = traced.convert("RGB")
+            r, g, b = ImageChops.difference(original.convert("RGB"), after).split()
+            changed = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
+            pixels = changed.histogram()[255]
+            assert bool(pixels) == (args.water == "visible")
+            if args.dark and pixels:
+                assert not Image.composite(
+                    after, Image.new("RGB", after.size), changed).getbbox(), "Residual water light"
+            print("Water pixels changed", pixels)
     if args.history:
         rows = re.findall(r"retained (\d+)/(\d+) index-misses (\d+)", log)
         assert any(int(n) > 0 for n, cap, misses in rows), "No offscreen geometry retained"

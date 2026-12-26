@@ -8318,7 +8318,13 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 }
 
 static void draw_(CmdRec *r, bool indexed);
-static float world_pc[32];
+static float world_pc[32], water_path_pc[32];
+static uint64_t water_path_frame;
+static TexBackend *water_pair[2];
+static bool water_path_enabled(void) {
+    return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
+           ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT"));
+}
 
 
 static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *live_dump, *balance_dump;
@@ -10771,7 +10777,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[44];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[46];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11895,6 +11901,17 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
             rec_CmdCopyBufferToImage(vk_cmd(),data.buf,scatter->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
             world_air=post_view(scatter);
         }
+        if (world_relight && !room_active && water_path_enabled()) {
+            memcpy(water_path_pc,world_pc,sizeof water_path_pc);
+            water_path_pc[27]=tau;
+            // Signed time carries the emission flag. Match the existing water clock.
+            float seconds=1.f+(float)(frame%2592000u)/60.f;
+            bool emit=gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
+            water_path_pc[29]=emit ? seconds : -seconds;
+            if (!gtao_env("LARECOMP_WORLD_WAVES",1)) water_path_pc[27]=-1.f-tau;
+            water_path_pc[28]=pc[28];
+            water_path_frame=vk_frame_counter()+1;
+        }
         post_pc_big=params_pc;
         post_pass(vk_cmd(),"world_weather.frag",NULL,0,params,NULL,false);
         atmosphere.params=in[4]=post_view(params);
@@ -12100,6 +12117,11 @@ void vk_save_skin_pair(uint64_t frame) {
     if (transmission_dump) {
         renderer_save_texture_tex(transmission_dump,"build/transmission.png");
         transmission_dump=NULL;
+    }
+    if (water_pair[0] && water_pair[1]) {
+        renderer_save_texture_tex(water_pair[0],"build/water_before.png");
+        renderer_save_texture_tex(water_pair[1],"build/water_after.png");
+        water_pair[0]=water_pair[1]=NULL;
     }
     if (world_pair[0] && world_pair[1]) {
         renderer_save_texture_tex(world_pair[0],"build/pair_native.png");
@@ -12658,10 +12680,11 @@ static int water_extras(void) {  // bits: 1 depth, 2 caustics, 4 vivid (0 withou
     return (ed >= 0 ? ed : g_settings.water_depth) | (ec >= 0 ? ec : g_settings.water_caustics) << 1 |
            (ev >= 0 ? ev : g_settings.water_vivid) << 2;
 }
-static bool water_on(void) { return water_reflect_on() || water_extras(); }  // (the water pass runs)
+static bool water_on(void) { return water_path_enabled() || water_reflect_on() || water_extras(); }  // (the water pass runs)
 // How the reflections are found: 0 the screen search alone, 1 the picture mirrored in the water's plane (SSPR, below the
 // planar ones), 2 the scene drawn again from a mirrored camera (planar). F1 > Reflection method; LARECOMP_WATER_MODE
 static int water_mode(void) {
+    if (water_path_enabled()) return 0;
     static int env = -2;
     if (env == -2) { const char *e = getenv("LARECOMP_WATER_MODE"); env = e ? atoi(e) : -1; }
     return !water_reflect_on() ? 0 : env >= 0 ? env : g_settings.water_mode;
@@ -12746,7 +12769,8 @@ static void water_before(void) {
     if (!db || !cb || !db->image || !cb->image || db->levels < 1) return;
     vk_end_pass();
     vk_full_barrier(vk_cmd());
-    if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT) || !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT) ||
+        (!water_path_enabled() && !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT))) return;
     vk_full_barrier(vk_cmd());
     water.pending = true, water.target = gtao.target, water.depth = st.rt.depth;
 }
@@ -12883,8 +12907,33 @@ static void water_apply_pending(void) {
     static const VkComponentMapping id = {0};
     VkImageView dnow = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
     VkImageView dpre = vk_image_view(&water.dsnap, VK_IMAGE_VIEW_TYPE_2D, water.dsnap.format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
-    VkImageView cpre = post_view(&water.csnap), probe = water_cube && water_cube_frame == water.frame ? water_cube : water_probe;
+    VkImageView cpre = water_path_enabled() ? VK_NULL_HANDLE : post_view(&water.csnap), probe = water_cube && water_cube_frame == water.frame ? water_cube : water_probe;
     water_probe = water_cube = VK_NULL_HANDLE, water_cube_w = 0;  // (this frame's: their textures may be gone by the next)
+    if (water_path_enabled()) {
+        // Only the matched world pass supplies scene addresses for this frame.
+        // Fall back to the original surface if the scene was never submitted.
+        if (!dnow || !dpre || !world_air || !atmosphere.params || water_path_frame!=vk_frame_counter()+1) return;
+        const float *saved=post_pc_big;
+        int nearest=post_nearest_count;
+        post_nearest_count=4;
+        post_pc_big=water_path_pc;
+        VkImageView layers[]={dnow,dpre,world_air,atmosphere.params};
+        bool pair=sun_dump && gtao_env("LARECOMP_WORLD_WATER_PAIR",0);
+        VkImageView target=post_view(tb);
+        if (pair) {
+            water_pair[0]=post_image(44,tb->width,tb->height);
+            post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[0],NULL,false);
+        }
+        post_pass_ex(vk_cmd(),"world_water.frag",layers,4,tb,NULL,false,NULL,5);
+        if (pair) {
+            water_pair[1]=post_image(45,tb->width,tb->height);
+            post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[1],NULL,false);
+        }
+        post_pc_big=saved;
+        post_nearest_count=nearest;
+        if (pair || vk_frame_counter()%120==0) LOG("[world] traced water %ux%u\n",tb->width,tb->height);
+        return;
+    }
     if (!dnow || !dpre || !cpre || !probe) return;  // (no reflection cube in this frame's lighting: none)
     extern uint64_t renderer_exec_frame(void);
     float pc[32];
