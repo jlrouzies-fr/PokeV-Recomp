@@ -315,7 +315,18 @@ char *world_vertex(const char *source, bool terrain) {
 
 // Preserve sparse varying locations. The raster triangle is always emitted,
 // even for a rejected or inactive ray primitive.
+int world_coverage(const char *source, int selector) {
+    if (!strstr(source,"discard;")) return selector|WORLD_SOLID;
+    if (strstr(source," < as_f(cb7[1][2]))") && strstr(source,"binding = 7) uniform CB7"))
+        return selector|WORLD_THRESHOLD;
+    return selector;
+}
+
 char *world_geometry(uint32_t outputs, int kind, int cutout) {
+    int mode=cutout>0 ? cutout&~7 : 0;
+    if (mode && (mode!=WORLD_THRESHOLD && mode!=WORLD_SOLID)) return NULL;
+    if (mode && !(cutout&7)) return NULL;
+    if (mode) cutout&=7;
     if (outputs > 255 || kind < 0 || kind > 5 || (cutout < 0 && cutout != -3 && cutout != -5) || cutout > 6 ||
         (cutout && !(outputs & 1))) return NULL;
     char *s = calloc(1, 12288);
@@ -362,6 +373,9 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         pos+=snprintf(s+pos,12288-pos,
             "layout(set=1,binding=%d) uniform sampler2D leaf;\n%s",
             32 + (cutout<0 ? -cutout : (cutout-1)%3), (cutout<0 || cutout>3) ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
+    if (mode==WORLD_THRESHOLD)
+        pos+=snprintf(s+pos,12288-pos,
+            "layout(set=1,binding=7,std140) uniform Coverage {uvec4 cb7[2];};\n");
     pos+=snprintf(s+pos,12288-pos,
         "void capture(){\n"
         " if(enabled[0]==0u||mesh.stats[13]!=0u)return;\n"
@@ -374,24 +388,25 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         );
     // The two orientations of each small triangle share a square grid.
     // Reflect the upper triangles into the otherwise unused half of the mask.
-    if (cutout<0)
+    const char *transform=(cutout<0 || cutout>3) ? "uintBitsToFloat(cb8[1])" : "vec4(1,1,0,0)";
+    if (cutout<0 || mode==WORLD_SOLID)
         pos+=snprintf(s+pos,12288-pos,
-            " vec4 tr=uintBitsToFloat(cb8[1]);\n"
+            " vec4 tr=%s;\n"
             " vec2 uv=((a0[0].xy+a0[1].xy+a0[2].xy)/3.-tr.zw)*tr.xy;\n"
-            " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n");
-    if (cutout>0)
+            " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n",transform);
+    if (cutout>0 && mode!=WORLD_SOLID)
         pos+=snprintf(s+pos,12288-pos,
             " vec4 tr=%s; vec2 uv[3];\n"
             " for(int i=0;i<3;i++){uv[i]=(a0[i].xy-tr.zw)*tr.xy; if(category!=3)uv[i].y=1.-uv[i].y;}\n"
-            " opacity=uvec2(0); vec3 alb=vec3(0); float samples=0.;\n"
+            " float threshold=%s; opacity=uvec2(0); vec3 alb=vec3(0); float samples=0.;\n"
             " for(int j=0;j<64;j++){\n"
             "  ivec2 ij=ivec2(j&7,j>>3); bool flip=ij.x+ij.y>=8;\n"
             "  vec2 b=(vec2(ij)+1./3.)/8.; if(flip)b=1.-b;\n"
             "  vec4 c=textureLod(leaf,uv[0]+b.x*(uv[1]-uv[0])+b.y*(uv[2]-uv[0]),0.);\n"
-            "  if(c.a>.45){opacity[j>>5]|=1u<<(j&31);alb+=c.rgb;samples++;}\n"
+            "  if(c.a>=threshold){opacity[j>>5]|=1u<<(j&31);alb+=c.rgb;samples++;}\n"
             " }\n"
-            " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,category==5?.57:category==1&&samples<64.?.78:1.));\n",
-            cutout>3 ? "uintBitsToFloat(cb8[1])" : "vec4(1,1,0,0)");
+            " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,1.));\n",
+            transform,mode==WORLD_THRESHOLD ? "uintBitsToFloat(cb7[1].z)" : ".5");
     pos+=snprintf(s+pos,12288-pos,
         " uint idx;\n"
         " if(category==4){\n"

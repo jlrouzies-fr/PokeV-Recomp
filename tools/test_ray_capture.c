@@ -109,6 +109,11 @@ int main(void) {
     assert(stone_height(3,0x8592a4810605abf8ull)>0);
     assert(!ray_capture_geometry(4,4));
     assert(!world_vertex(NULL,false));
+    assert(world_coverage("void main(){}",6)==(6|WORLD_SOLID));
+    assert(world_coverage("if (a<.5)discard;",1)==1);
+    assert(world_coverage("binding = 7) uniform CB7 ... < as_f(cb7[1][2])) ... discard;",4)==(4|WORLD_THRESHOLD));
+    assert(!world_geometry(15,1,WORLD_THRESHOLD));
+    assert(!world_geometry(15,1,WORLD_THRESHOLD|WORLD_SOLID|1));
     assert(!world_geometry(256,0,0));
     assert(!world_geometry(2,1,4));
     assert(!world_geometry(15,1,-1));
@@ -157,11 +162,11 @@ int main(void) {
                        ray_capture_geometry(4,-1), ray_capture_geometry(5,-1),
                        world_vertex(vert,false), world_vertex(ground,true),
                        world_geometry(0x3d,2,0), world_geometry(0xff,1,1),
-                       world_geometry(3,3,1), world_geometry(15,1,6),
+                       world_geometry(3,3,1|WORLD_THRESHOLD), world_geometry(15,1,6|WORLD_THRESHOLD), world_geometry(15,1,5|WORLD_SOLID),
                        world_geometry(0x3d,2,-3), world_geometry(63,4,0), world_geometry(15,5,1), world_point(light), world_inline_sun(variant),probe};
     const char *paths[] = {"test.vert","four.geom","six.geom","paving.geom","wall.geom","ground.vert","ground.geom","path.geom","branch.geom","canopy.geom",
                           "world.vert","world_ground.vert","world_sparse.geom","world_grass.geom",
-                          "world_cascade.geom","world_canopy.geom",
+                          "world_cascade.geom","world_canopy.geom","world_solid.geom",
                           "world_stone.geom","world_water.geom","world_blades.geom","world_local.frag","world_inline.frag","world_diffuse.frag"};
     for (size_t i=0;i<sizeof paths/sizeof paths[0];i++) {
         FILE *f=fopen(paths[i],"wb");

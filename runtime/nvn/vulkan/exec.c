@@ -2763,7 +2763,7 @@ static bool translate_program_now(Prog *p) {
                                   slot==1 ? "binding = 33) uniform sampler2D t1;" : "binding = 32) uniform sampler2D t0;";
             if ((foliage || cascade) && hash!=0xc79ca6d14538aa7eull && (p->vi->out_mask & 1) &&
                 strstr(p->fi->msl,binding) && (!transform || strstr(p->fi->msl,"cb8[1]")))
-                p->world_cutout = slot+1+(transform?3:0);
+                p->world_cutout = world_coverage(p->fi->msl,slot+1+(transform?3:0));
             // Solid paving and exposed stone carry albedo in t3/t5.
             // Sample it even if the ray later leaves camera space.
             int rock = hash == 0x3d29d0c7102a6831ull ? 3 : stone_slot(hash);

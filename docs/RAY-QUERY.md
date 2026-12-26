@@ -446,6 +446,10 @@ The test targets an outdoor save with water, actors, grass and sunlight.
 It cannot prove coverage of every map or shader. Camera and cascade
 culling, unsubmitted objects, transparent effects, alternate lighting
 programs and geometry with incompatible varyings remain limitations.
-Cutout visibility uses 64 samples per triangle. Coarse silhouettes,
+Cutout visibility uses 64 samples per triangle. Solid variants without
+a discard read albedo once and preserve full coverage. Matched cutout
+variants use the material threshold from CB7 or the grass cutoff of
+0.5. Covered samples block a ray without another constant attenuation.
+Coarse silhouettes,
 faceted shadow boundaries and camera-dependent color at disocclusions
 can still be visible.
