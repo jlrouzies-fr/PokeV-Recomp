@@ -252,6 +252,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
 | `LARECOMP_WORLD_RELIGHT` | 0 | Replace lit opaque RGB with isolated ray-query sun and diffuse transport |
 | `LARECOMP_WORLD_RELIGHT_FROM` | 0 | First frame using isolated lighting |
+| `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_DARK_TEST` | 0 | Zero sun power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
 | `LARECOMP_WORLD_SKY_FROM` | 0 | First frame for the sky replacement, for controlled comparisons |
@@ -261,13 +262,16 @@ frames. Other rendering paths may still use the base renderer.
 For outdoor validation enable Vulkan validation, set `LARECOMP_SUN_FROM`
 to a frame after loading and `LARECOMP_SUN_DUMP` to a later frame.
 
-In isolated mode, geometry pixels get albedo times the sum of visible
-Lambertian sunlight and traced diffuse bounces. The old RGB has zero
+In isolated mode, geometry pixels get visible direct sunlight and diffuse
+bounces. The two verified outdoor variants use color alpha for roughness,
+material green for metalness and normal alpha for dielectric reflectivity.
+Direct specular uses the traced sun visibility and a GGX microfacet BRDF.
+Other layouts fall back to Lambertian diffuse. The old RGB has zero
 blend weight. Misses return black. Native probes, weather mask, additive
 GI gain, post-process skin diffusion and AO are excluded. The renderer
 still runs the native pass and preserves its alpha, background, and later
 forward draws. Painted shading in albedo is not removed. Local lights
-in the replaced buffer and specular transport are not yet reconstructed.
+in the replaced buffer and secondary glossy paths are not yet reconstructed.
 For a source-off control, capture a nonzero sun dump frame with relighting
 and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.
 This checks the raw bounce visualization independently of the final HUD.

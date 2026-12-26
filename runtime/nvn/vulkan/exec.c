@@ -11568,7 +11568,7 @@ static bool gtao_on(void) { return gtao_level() > 0; }
 // lit image after the AO. F1 > Indirect light (LARECOMP_SSGI=<0-3>: off, 2 / 3 / 4 slices) and its strength
 // (_STRENGTH, 1 = 100%: one physical bounce), _RADIUS (metres, 4),
 // _DEBUG=1 (the bounce light alone).
-static struct { VkImageView albedo; } ssgi;
+static struct { VkImageView albedo, material; } ssgi;
 static VkImageView water_probe;  // (gtao_before_lighting: the lighting's reflection cube, for water_apply_pending)
 static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> overrides it)
     static int env = -2;  // (read once: asked on every draw)
@@ -11798,11 +11798,22 @@ static void gtao_before_lighting(Prog *pr) {
         sss_stencil = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT);
     }
     if (ssgi_on() || sss_stencil) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
-        ssgi.albedo = VK_NULL_HANDLE;
+        ssgi.albedo = ssgi.material = VK_NULL_HANDLE;
         for (int i = 2; i < pr->fi->ntex; i++) {
             NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
             if (e && e->tex->format == 0x38 && e->tex->width == de->tex->width && e->tex->height == de->tex->height) {
                 ssgi.albedo = vk_view(e->tex, &e->view, e->has_view, false, pr->fi->tex[i].type);
+                if (vk_ray_world && pr->world_probe && i==4 && pr->fi->ntex>5 &&
+                    pr->fi->tex[5].type==TEXTYPE_2D && !pr->fi->tex[5].stencil) {
+                    NvnTexEntry *mat=gtao_tex_entry(pr->fi,5);
+                    if (mat && mat->tex && mat->tex->width==de->tex->width && mat->tex->height==de->tex->height)
+                        ssgi.material=vk_view(mat->tex,&mat->view,mat->has_view,false,TEXTYPE_2D);
+                }
+                static bool material_log;
+                if (vk_ray_world && !material_log) {
+                    LOG("[world] G-buffer color slot %d, metalness %d\n",i,ssgi.material!=VK_NULL_HANDLE);
+                    material_log=true;
+                }
                 break;
             }
         }
@@ -12160,13 +12171,15 @@ static void ssgi_apply(TexBackend *tb) {
         if (world_relight) {
             // Complete replacement of lit RGB on receivers. Alpha zero
             // discards the destination through the kind-7 blend equation.
+            pc[23]=pc[16]; pc[24]=pc[17]; pc[25]=pc[18];
+            pc[19]=ssgi.material && gtao_env("LARECOMP_WORLD_GGX",1)>0 ? 1.f : 0.f;
             memcpy(pc+16,world_pc+24,3*sizeof(float));
             memcpy(pc+20,world_pc+20,3*sizeof(float));
             static bool logged_relight;
             if (!logged_relight) LOG("[world] isolated sun transport frame %llu\n",(unsigned long long)frame);
             logged_relight=true;
         }
-        VkImageView a[7] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),lit,sun_mask};
+        VkImageView a[7] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),world_relight ? (ssgi.material ? ssgi.material : ssgi.albedo) : lit,sun_mask};
         if (sun_dump && vk_ray_world) {
             bounce_dump=post_image(21,hw,hh);
             post_pass(cb,"bounce_view.frag",a,1,bounce_dump,NULL,false);
@@ -12178,7 +12191,7 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"world_apply.frag",a,7,balance_dump,NULL,false);
             pc[30]=debug;
         }
-        a[5]=a[0]; // never bind the live render target as its own input
+        if (!world_relight) a[5]=a[0]; // never bind the live render target as its own input
         post_pass_ex(cb, "world_apply.frag", a, 7, tb, NULL, false, NULL, pc[30] ? 0 : 7);
         post_pc_big=NULL;
         post_nearest_count = saved;
