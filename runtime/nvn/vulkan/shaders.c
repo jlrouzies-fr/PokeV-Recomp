@@ -905,7 +905,10 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(location=0) out vec4 packedLight;\n"
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
-            "    packedLight=vec4(texelFetch(visibility,p,0).r,texelFetch(reflection,p,0).rgb);\n"
+            "    // Keep the reflection in its own pixel coordinates even when the sun\n"
+            "    // mask has twice the width and height. Both consumers use texelFetch.\n"
+            "    vec3 glossy=all(lessThan(p,textureSize(reflection,0)))?texelFetch(reflection,p,0).rgb:vec3(0);\n"
+            "    packedLight=vec4(texelFetch(visibility,p,0).r,glossy);\n"
             "}\n";
     }
     if (!strcmp(name, "world_emission.frag")) {
@@ -944,7 +947,9 @@ static const char *builtin_src(const char *name, int *stage) {
             "        vec3 n=vec3(m.xy,1.-abs(m.x)-abs(m.y));\n"
             "        if(n.z<0.)n.xy=(1.-abs(n.yx))*sign(n.xy);\n"
             "        float nl=max(0.,dot(normalize(n),pc.direction.xyz));\n"
-            "        vec3 direct=pc.source.rgb*(texelFetch(visibility,p,0).r*nl/3.14159265);\n"
+            "        ivec2 dims=textureSize(visibility,0);\n"
+            "        ivec2 s=all(equal(size,dims))?p:min(2*p+1,dims-1);\n"
+            "        vec3 direct=pc.source.rgb*(texelFetch(visibility,s,0).r*nl/3.14159265);\n"
             "        vec3 rho=texelFetch(albedo,all(equal(size,textureSize(albedo,0)))?p:min(2*p+1,textureSize(albedo,0)-1),0).rgb;\n"
             "        vec4 mask=texelFetch(visibility,p,0);\n"
             "        float l=dot(Y,rho*(direct+texelFetch(light,p,0).rgb)+(pc.direction.w>0.?mask.gba:vec3(0)));\n"
@@ -1009,7 +1014,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    vec4 gi=sum/max(weight,.035);\n"
             "    if(pc.opts.w>0.){\n"
             "        vec3 L=normalize(pc.prm.xyz);\n"
-            "        float v=nativeSize?texelFetch(visibility,p,0).r:textureLod(visibility,(vec2(p)+.5)/vec2(full),0.).r;\n"
+            "        float v=all(equal(textureSize(visibility,0),full))?texelFetch(visibility,p,0).r:textureLod(visibility,(vec2(p)+.5)/vec2(full),0.).r;\n"
             "        float nl=max(dot(N,L),0.);\n"
             "        vec3 diffuse=rho, spec=vec3(0);\n"
             "        if(pc.eye.w>0.){\n"

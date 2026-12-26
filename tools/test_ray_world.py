@@ -182,7 +182,16 @@ if args.log:
     assert any((args.room or int(grass)) and int(actor) for grass, actor, _, _ in stats)
     assert all(int(n) <= int(cap) for _, _, n, cap in stats)
     with Image.open(args.log.parent / "build" / "bounce.png") as im:
-        assert im.size == rgb.size
+        transport = im.size
+        resolution = re.search(r"\[world\] resolutions sun (\d+)x(\d+) transport (\d+)x(\d+)", log)
+        if resolution:
+            assert tuple(map(int, resolution.groups())) == rgb.size + transport
+            assert transport in (rgb.size, tuple((n + 1) // 2 for n in rgb.size))
+            if transport != rgb.size and "[world] paired deferred lighting at " in log:
+                with Image.open(args.log.parent / "build" / "pair_native.png") as original:
+                    assert original.size == rgb.size
+        else:
+            assert transport == rgb.size
         if args.dark:
             assert "[world] isolated sun transport frame" in log
             assert "sun 0.00 0.00 0.00" in log
@@ -205,7 +214,7 @@ if args.log:
                 assert not delta.getbbox(), "Transmission outside illuminated exits"
     if "[world] glossy paths " in log:
         with Image.open(args.log.parent / "build" / "gloss.png") as im:
-            assert im.size == rgb.size
+            assert im.size == transport
             peaks = im.convert("RGB").getextrema()
             if args.dark:
                 assert peaks == ((0, 0),) * 3, "Unexpected glossy radiance with no source"

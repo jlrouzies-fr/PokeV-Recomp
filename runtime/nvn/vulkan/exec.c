@@ -7364,7 +7364,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 static VkImageView sun_mask;
 static bool skip_native_light;
 static float world_sky_mix;
-static bool world_relight, world_full;
+static bool world_relight, world_full, world_full_sun;
 static bool room_active;
 static float room_exposure;
 static VkImageView world_air;
@@ -11795,10 +11795,11 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         world_pc[29] = gtao_env("LARECOMP_WORLD_PATHS", 6.f);
         world_pc[27] = gtao_env("LARECOMP_WORLD_GI", .7f);
     }
-    world_full=vk_ray_world && gtao_env("LARECOMP_WORLD_FULL",0)>0 &&
-               gtao_env("LARECOMP_WORLD_RELIGHT",0)>0 &&
-               (double)frame>=gtao_env("LARECOMP_WORLD_RELIGHT_FROM",0);
-    if (world_full) {
+    world_relight=vk_ray_world && gtao_env("LARECOMP_WORLD_RELIGHT",0)>0 &&
+                  (double)frame>=gtao_env("LARECOMP_WORLD_RELIGHT_FROM",0);
+    world_full=world_relight && gtao_env("LARECOMP_WORLD_FULL",0)>0;
+    world_full_sun=world_full || (world_relight && gtao_env("LARECOMP_WORLD_FULL_SUN",0)>0);
+    if (world_full_sun) {
         mw=(uint32_t)pc[26]; mh=(uint32_t)pc[27];
         pc[24]=mw; pc[25]=mh;
     }
@@ -11810,8 +11811,6 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     if (vk_ray_world) {
         TexBackend *params=post_image_f(26,8,1,VK_FORMAT_R32G32B32A32_SFLOAT);
         float params_pc[32]={0};
-        world_relight=gtao_env("LARECOMP_WORLD_RELIGHT",0)>0 &&
-                      (double)frame>=gtao_env("LARECOMP_WORLD_RELIGHT_FROM",0);
         uint64_t exterior=atomic_load(&world_exterior);
         unsigned channel=exterior&7;
         Apertures *windows=window_set+(frame&1);
@@ -12484,7 +12483,7 @@ static void ssgi_apply(TexBackend *tb) {
         if (reflection) {
             // Pack visibility alongside filtered glossy radiance for the
             // eight sampled images available to the full-resolution pass.
-            TexBackend *packed=post_image_f(38,hw,hh,fmt);
+            TexBackend *packed=post_image_f(38,world_full_sun?w:hw,world_full_sun?h:hh,fmt);
             VkImageView layers[]={post_view(reflection),sun_mask};
             post_pass(cb,"world_gloss.frag",layers,2,packed,NULL,false);
             a[6]=post_view(packed);
@@ -12511,6 +12510,7 @@ static void ssgi_apply(TexBackend *tb) {
             pc[31]=.5f;
         }
         if (sun_dump && vk_ray_world) {
+            LOG("[world] resolutions sun %ux%u transport %ux%u\n",world_full_sun?w:hw,world_full_sun?h:hh,hw,hh);
             if (reflection) {
                 gloss_dump=post_image(39,hw,hh);
                 VkImageView view=post_view(reflection);
