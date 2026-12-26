@@ -333,6 +333,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
             "#define WORLD_LIVE_ONLY\n"
             "uint lastTriangle=0xffffffffu;\n"
+            "#define WORLD_PROXY_DEPTH\n"
             WORLD_QUERY
             "layout(binding=3) uniform sampler2D clouds;\n"
             "layout(binding=4) uniform sampler2D weather;\n"
@@ -385,6 +386,8 @@ static const char *builtin_src(const char *name, int *stage) {
             "    vec3 B=cross(L,T);\n"
             "    float phase=6.283185*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
             "    float hits=0.;\n"
+            "    proxyVP=mat4(texelFetch(weather,ivec2(4,0),0),texelFetch(weather,ivec2(5,0),0),\n"
+            "                 texelFetch(weather,ivec2(6,0),0),texelFetch(weather,ivec2(7,0),0));\n"
             "    if(pc.opts.y<0.)lastTriangle=3u*uint(texelFetch(weather,ivec2(3,0),0).x);\n"
             "    int taps=clamp(int(abs(pc.opts.y)),1,32);\n"
             "    for(int i=0;i<taps;i++){\n"
@@ -410,6 +413,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(location=0) out vec4 color;\n"
             "#define WORLD_MESH floatBitsToUint(pc.opts.zw)\n"
             "#define WORLD_SCENE floatBitsToUint(vec2(pc.eye.w,pc.sun.w))\n"
+            "#define WORLD_PROXY_DEPTH\n"
             WORLD_QUERY
             "layout(binding=3) uniform sampler2D clouds;\n"
             "layout(binding=4) uniform sampler2D weather;\n"
@@ -571,6 +575,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    Mesh mesh=Mesh(floatBitsToUint(pc.opts.zw));\n"
             "    mat4 vp=mat4(texelFetch(weather,ivec2(4,0),0),texelFetch(weather,ivec2(5,0),0),\n"
             "                 texelFetch(weather,ivec2(6,0),0),texelFetch(weather,ivec2(7,0),0));\n"
+            "    proxyVP=vp;\n"
             "    float seed=fract(pc.dims.w+52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));\n"
             "    float daylight=clamp(dot(pc.dims.xyz,vec3(.2126,.7152,.0722))/6.,0.,1.);\n"
             "    vec3 sky=mix(vec3(.006,.009,.018),vec3(.12,.17,.26),daylight);\n"

@@ -410,6 +410,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "   if(!publishTriangle(table,mesh.stats[12],key,idx+1u))atomicAdd(mesh.stats[7],1u);\n"
         "  }\n"
         " }\n"
+        " if(category==3)rgb=(rgb&0xffffffu)|0xfd000000u;\n"
         " mesh.v[3*idx]=uvec4(floatBitsToUint(p[0]),rgb);\n"
         " mesh.v[3*idx+1]=uvec4(floatBitsToUint(p[1]),opacity.x);\n"
         " mesh.v[3*idx+2]=uvec4(floatBitsToUint(p[2]),opacity.y);\n"

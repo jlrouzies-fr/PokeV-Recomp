@@ -178,7 +178,12 @@ The GPU clears unused primitives to NaN and builds a single BLAS and
 identity TLAS each frame. It reserves 2,434,464 triangle slots for the
 current frame and 65,536 for water. Water is submitted after lighting, so
 the next frame uses the preceding water surface. Camera and cascade meshes
-can overlap. The counter reports submissions, not distinct meshes.
+can overlap. The mask pass and bounce integrator tag shadow-only
+proxies (opacity byte 253) and reject a proxy intersection if the
+projected hit lies in front of the nearest of four camera depth samples.
+This prevents a coarse invisible facade from sealing a visible door.
+Hits beyond the camera frustum keep their original masks. This test
+does not create occlusion, and it does not apply to ordinary geometry. The counter reports submissions, not distinct meshes.
 Grass and actors are subsets of the totals. A sampled count over capacity
 logs `OVERFLOW` and excess writes are dropped.
 

@@ -3,6 +3,22 @@
 // Shared alpha and transmission traversal for all light paths.
 #define WORLD_QUERY \
     "layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Mesh {uvec4 v[];};\n"\
+    "#ifdef WORLD_PROXY_DEPTH\n"\
+    "mat4 proxyVP;\n"\
+    "// A simplified shadow caster can sit in front of the real door or\n"\
+    "// cutout. Reject only proxy hits contradicted by camera depth. Use\n"\
+    "// the nearest of four reversed-depth samples to guard silhouettes.\n"\
+    "bool falseProxy(vec3 point){\n"\
+    "    vec4 clip=proxyVP*vec4(point-pc.eye.xyz,1.);\n"\
+    "    if(clip.w<=0.||clip.z<=0.||clip.z>=clip.w)return false;\n"\
+    "    vec2 uv=clip.xy/clip.w*vec2(.5,-.5)+.5;\n"\
+    "    vec2 edge=1./vec2(textureSize(dep,0));\n"\
+    "    if(any(lessThan(uv,edge))||any(greaterThan(uv,1.-edge)))return false;\n"\
+    "    vec4 z=textureGather(dep,uv,0);\n"\
+    "    float closest=max(max(z.x,z.y),max(z.z,z.w));\n"\
+    "    return closest>0.&&clip.z>closest*(clip.w*1.0003+.008);\n"\
+    "}\n"\
+    "#endif\n"\
     "bool trace(vec3 origin,vec3 dir,float limit,bool shadow,out uint tri,out float t,out float visibility){\n"\
     "    visibility=1.;\n"\
     "    Mesh mesh=Mesh(WORLD_MESH);\n"\
@@ -22,7 +38,11 @@
     "        int j=k.x+8*k.y;\n"\
     "        bool emissive=(mesh.v[i].w>>24)==254u;\n"\
     "        if(!emissive&&(mesh.v[i+1+(j>>5)].w&(1u<<(j&31)))==0u)continue;\n"\
-    "        float opacity=emissive?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
+    "        bool proxy=(mesh.v[i].w>>24)==253u;\n"\
+    "#ifdef WORLD_PROXY_DEPTH\n"\
+    "        if(proxy&&falseProxy(origin+dir*rayQueryGetIntersectionTEXT(q,false)))continue;\n"\
+    "#endif\n"\
+    "        float opacity=emissive||proxy?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
     "        if(!shadow&&opacity<1.){\n"\
     "            float xi=fract(52.982*fract(dot(dir,vec3(19.231,7.17,42.59))+float(i%997u)*.173));\n"\
     "            if(xi>=opacity)continue;\n"\
