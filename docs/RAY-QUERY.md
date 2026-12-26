@@ -250,6 +250,10 @@ Run `python tools/test_ray_world.py --gpu` with a C compiler and Vulkan
 1.2 development files for a headless retention check. The production
 compute shader runs on a synthetic triangle through 2,048 missed builds.
 The check covers positions, opacity masks, cached color and eviction.
+A second dispatch exercises the same lookup function as geometry capture.
+It removes the first key in a collision chain and updates a displaced
+triangle before reusing the hole, then inserts 32 colliding keys in
+parallel. Tombstones preserve probe chains until a later insertion.
 
 For a retention test, enable world mode before turning the camera. Set
 `LARECOMP_HISTORY_COMPARE=1` and pick a nonzero `LARECOMP_SUN_DUMP` frame

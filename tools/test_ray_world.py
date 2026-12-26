@@ -50,6 +50,33 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_ray_history.c"),
                                  lib, "-o", str(exe)], check=True)
             subprocess.run([exe, spv], check=True)
+            capture = (root / "runtime/nvn/vulkan/ray_capture.c").read_text(encoding="utf-8")
+            body = capture.split("char *world_geometry(", 1)[1]
+            lines = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
+            claim = lines[lines.index("layout(buffer_reference"):lines.index("layout(location=10)")]
+            path = Path(folder) / "publish.comp"
+            path.write_text("""#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x=128) in;
+layout(push_constant) uniform Test {uvec2 mesh,indexTable;} pc;
+""" + claim + """
+void main(){
+    Index table=Index(pc.indexTable);
+    uint j=gl_LocalInvocationID.x;
+    if(j==0u){
+        bool updated=publishTriangle(table,127u,128u,7u);
+        bool reused=publishTriangle(table,127u,256u,8u);
+        table.entry[128].x=(updated&&reused)?1u:0u;
+    }
+    memoryBarrierBuffer();
+    barrier();
+    if(j>0u&&j<=32u)publishTriangle(table,127u,128u*j+64u,j);
+}
+""", encoding="utf-8")
+            subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+            subprocess.run([exe, spv, "collision"], check=True)
 
 if args.log:
     log = args.log.read_text(encoding="utf-8", errors="replace")

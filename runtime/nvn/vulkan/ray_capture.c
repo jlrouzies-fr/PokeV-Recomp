@@ -318,25 +318,57 @@ char *world_vertex(const char *source, bool terrain) {
 char *world_geometry(uint32_t outputs, int kind, int cutout) {
     if (outputs > 255 || kind < 0 || kind > 5 || (cutout < 0 && cutout != -3 && cutout != -5) || cutout > 6 ||
         (cutout && !(outputs & 1))) return NULL;
-    char *s = calloc(1, 8192);
+    char *s = calloc(1, 12288);
     if (!s) return NULL;
-    int pos = snprintf(s, 8192,
+    int pos = snprintf(s, 12288,
         "#version 460\n"
         "#extension GL_EXT_buffer_reference2 : require\n"
         "#extension GL_EXT_buffer_reference_uvec2 : require\n"
         "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;\n"
         "layout(buffer_reference,std430,buffer_reference_align=16) buffer Index {uvec4 entry[];};\n"
+        // An erased slot may precede a still-live displaced key. Search
+        // through it before reusing it, or one triangle can be retained twice.
+        "bool publishTriangle(Index table,uint mask,uint key,uint src){\n"
+        "    const uint deleted=0xffffffffu;\n"
+        "    uint hole=deleted;\n"
+        "    for(uint k=0u;k<40u;k++){\n"
+        "        uint slot=(key+k*(k+1u)/2u)&mask;\n"
+        "        uint old=atomicAdd(table.entry[slot].x,0u);\n"
+        "        if(old==deleted&&hole==deleted)hole=slot;\n"
+        "        if(old==key){\n"
+        "            atomicExchange(table.entry[slot].y,src);\n"
+        "            return true;\n"
+        "        }\n"
+        "        if(old!=0u&&k!=39u)continue;\n"
+        "        if(hole!=deleted){\n"
+        "            uint found=atomicCompSwap(table.entry[hole].x,deleted,key);\n"
+        "            if(found==deleted||found==key){\n"
+        "                atomicExchange(table.entry[hole].y,src);\n"
+        "                return true;\n"
+        "            }\n"
+        "            hole=deleted;\n"
+        "        }\n"
+        "        if(old==0u){\n"
+        "            uint found=atomicCompSwap(table.entry[slot].x,0u,key);\n"
+        "            if(found==0u||found==key){\n"
+        "                atomicExchange(table.entry[slot].y,src);\n"
+        "                return true;\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    return false;\n"
+        "}\n"
         "layout(location=10) flat in uint objectKey[];\n"
         "layout(location=8) in vec4 world[]; layout(location=9) flat in uint enabled[];\n"
         "layout(set=0,binding=23,std430) buffer Mesh {uint count,cap,stats[14];uvec4 v[];} mesh;\n"
         "const int category=%d;\n", kind);
     for (int i=0;i<8;i++) if (outputs & (1u<<i))
-        pos+=snprintf(s+pos,8192-pos,"layout(location=%d) in vec4 a%d[]; layout(location=%d) out vec4 v%d;\n",i,i,i,i);
+        pos+=snprintf(s+pos,12288-pos,"layout(location=%d) in vec4 a%d[]; layout(location=%d) out vec4 v%d;\n",i,i,i,i);
     if (cutout)
-        pos+=snprintf(s+pos,8192-pos,
+        pos+=snprintf(s+pos,12288-pos,
             "layout(set=1,binding=%d) uniform sampler2D leaf;\n%s",
             32 + (cutout<0 ? -cutout : (cutout-1)%3), (cutout<0 || cutout>3) ? "layout(set=1,binding=8,std140) uniform Leaf {uvec4 cb8[2];};\n" : "");
-    pos+=snprintf(s+pos,8192-pos,
+    pos+=snprintf(s+pos,12288-pos,
         "void capture(){\n"
         " if(enabled[0]==0u||mesh.stats[13]!=0u)return;\n"
         " vec3 p[3];for(int i=0;i<3;i++){\n"
@@ -349,12 +381,12 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
     // The two orientations of each small triangle share a square grid.
     // Reflect the upper triangles into the otherwise unused half of the mask.
     if (cutout<0)
-        pos+=snprintf(s+pos,8192-pos,
+        pos+=snprintf(s+pos,12288-pos,
             " vec4 tr=uintBitsToFloat(cb8[1]);\n"
             " vec2 uv=((a0[0].xy+a0[1].xy+a0[2].xy)/3.-tr.zw)*tr.xy;\n"
             " rgb=packUnorm4x8(vec4(textureLod(leaf,vec2(uv.x,1.-uv.y),3.).rgb,1.));\n");
     if (cutout>0)
-        pos+=snprintf(s+pos,8192-pos,
+        pos+=snprintf(s+pos,12288-pos,
             " vec4 tr=%s; vec2 uv[3];\n"
             " for(int i=0;i<3;i++){uv[i]=(a0[i].xy-tr.zw)*tr.xy; if(category!=3)uv[i].y=1.-uv[i].y;}\n"
             " opacity=uvec2(0); vec3 alb=vec3(0); float samples=0.;\n"
@@ -366,7 +398,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
             " }\n"
             " if(samples==0.)return; rgb=packUnorm4x8(vec4(alb/samples,category==5?.57:category==1&&samples<64.?.78:1.));\n",
             cutout>3 ? "uintBitsToFloat(cb8[1])" : "vec4(1,1,0,0)");
-    pos+=snprintf(s+pos,8192-pos,
+    pos+=snprintf(s+pos,12288-pos,
         " uint idx;\n"
         " if(category==4){\n"
         "  uint water=atomicAdd(mesh.stats[4],1u);if(water>=mesh.stats[10])return;\n"
@@ -380,13 +412,8 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "   Index table=Index(uvec2(mesh.stats[8],mesh.stats[9]));\n"
         "   uvec3 cell=uvec3(ivec3(floor((p[0]+p[1]+p[2])/12.)));\n"
         "   uint key=objectKey[0]^(uint(gl_PrimitiveIDIn)*0x9e3779b9u)^(cell.x*73856093u)^(cell.y*19349663u)^(cell.z*83492791u);\n"
-        "   key^=key>>16;key*=0x7feb352du;key^=key>>15;key*=0x846ca68bu;key^=key>>16;key=max(1u,key);\n"
-        "   for(uint k=0;k<40;k++){\n"
-        "    uint slot=(key+k*(k+1)/2)&mesh.stats[12];\n"
-        "    uint old=atomicCompSwap(table.entry[slot].x,0u,key);\n"
-        "    if(old==0u||old==key){atomicExchange(table.entry[slot].y,idx+1u);break;}\n"
-        "    if(k==39u)atomicAdd(mesh.stats[7],1u);\n"
-        "   }\n"
+        "   key^=key>>16;key*=0x7feb352du;key^=key>>15;key*=0x846ca68bu;key^=key>>16;key=clamp(key,1u,0xfffffffeu);\n"
+        "   if(!publishTriangle(table,mesh.stats[12],key,idx+1u))atomicAdd(mesh.stats[7],1u);\n"
         "  }\n"
         " }\n"
         " mesh.v[3*idx]=uvec4(floatBitsToUint(p[0]),rgb);\n"
@@ -395,7 +422,7 @@ char *world_geometry(uint32_t outputs, int kind, int cutout) {
         "}\n"
         "void main(){capture();if(enabled[0]==3u)return;for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position;\n");
     for (int i=0;i<8;i++) if (outputs & (1u<<i))
-        pos+=snprintf(s+pos,8192-pos,"v%d=a%d[i];\n",i,i);
+        pos+=snprintf(s+pos,12288-pos,"v%d=a%d[i];\n",i,i);
     strcpy(s+pos,"EmitVertex();}EndPrimitive();}\n");
     return s;
 }
