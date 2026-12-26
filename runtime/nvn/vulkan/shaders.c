@@ -363,6 +363,39 @@ static const char *builtin_src(const char *name, int *stage) {
             "    color.rgb=pc.dims.rgb*rho*through*(min(back,incident)*reached*pc.dims.w/3.14159265);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_adapt.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D hdr;\n"
+            "layout(binding=1) uniform sampler2D dep;\n"
+            "layout(binding=2) uniform sampler2D prior;\n"
+            "layout(push_constant) uniform Params {vec4 controls;} pc;\n"
+            "layout(location=0) out float ev;\n"
+            "void main(){\n"
+            "    ivec2 size=textureSize(hdr,0);\n"
+            "    float sum=0.,count=0.;\n"
+            "    for(int y=0;y<18;y++)for(int x=0;x<32;x++){\n"
+            "        ivec2 p=ivec2((vec2(x,y)+.5)*vec2(size)/vec2(32,18));\n"
+            "        if(texelFetch(dep,p,0).r<=0.)continue;\n"
+            "        float v=dot(texelFetch(hdr,p,0).rgb,vec3(.2126,.7152,.0722));\n"
+            "        if(!(v>0.))continue;\n"
+            "        sum+=log2(clamp(v,.0001,.25));\n"
+            "        count+=1.;\n"
+            "    }\n"
+            "    float target=count>8.?clamp(log2(pc.controls.x)-sum/count,0.,pc.controls.y):0.;\n"
+            "    float previous=pc.controls.z>0.?texelFetch(prior,ivec2(0),0).r:target;\n"
+            "    ev=mix(previous,target,target>previous?.035:.09);\n"
+            "}\n";
+    }
+    if (!strcmp(name, "world_gain.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D exposure;\n"
+            "layout(location=0) out vec4 factor;\n"
+            "void main(){factor=vec4(vec3(exp2(texelFetch(exposure,ivec2(0),0).r)),1.);}\n";
+    }
     if (!strcmp(name, "world_dome.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -1173,11 +1206,12 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(binding=0) uniform sampler2D aux;\n"
             "layout(binding=1) uniform usampler2D stencilTex;\n"
             "layout(binding=2) uniform sampler2D materialTex;\n"
+            "layout(push_constant) uniform Source {float gain;} material;\n"
             "layout(location=0) out vec4 radiance;\n"
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
             "    uint tag=texelFetch(stencilTex,p,0).r;\n"
-            "    radiance=vec4(tag==1u?max(texelFetch(aux,p,0).rgb,vec3(0)):vec3(0),texelFetch(materialTex,p,0).g);\n"
+            "    radiance=vec4(tag==1u?min(vec3(65504.),material.gain*max(texelFetch(aux,p,0).rgb,vec3(0))):vec3(0),texelFetch(materialTex,p,0).g);\n"
             "}\n";
     }
     if (!strcmp(name, "world_meter.frag")) {
@@ -1576,7 +1610,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "            float green=smoothstep(.015,.115,c.g-max(c.r,c.b));\n"
             "            float foliage=s==2u?1.0:green*smoothstep(3.0,12.0,distanceZ);\n"
             "            float land=smoothstep(16.0,60.0,distanceZ);\n"
-            "            float amount=pc.cfg.z*max(foliage,.82*land);\n"
+            "            float amount=(1.-pc.pad.x)*pc.cfg.z*max(foliage,.82*land);\n"
             "            if(amount>.01){\n"
             "                float radius=clamp(pc.cfg.w*(2.5+2.0*land),2.0,9.0);\n"
             "                c=mix(c,wash(px,c,z,radius),.93*amount);\n"
@@ -1602,7 +1636,11 @@ static const char *builtin_src(const char *name, int *stage) {
             "    col=mix(col,mist,farMix*(.26-.16*smoothstep(.78,.97,y)));\n"
             "    col=mix(col,vec3(.69,.70,.81),veil);\n"
             "    float fade=smoothstep(0.0,.085,max(max(c.r,c.g),c.b));\n"
-            "    result=vec4(mix(raw.rgb,clamp(col,0.0,1.0),pc.cfg.x*fade),raw.a);\n"
+            "    // Avoid lifting dark values to blue ink or painting fog over unlit objects.\n"
+            "    vec3 neutral=vec3(dot(raw.rgb,vec3(.2126,.7152,.0722)));\n"
+            "    vec3 moon=mix(raw.rgb,neutral,.34*(1.-smoothstep(.2,.6,neutral.r)));\n"
+            "    vec3 grade=mix(clamp(col,0.0,1.0),moon,pc.pad.x);\n"
+            "    result=vec4(mix(raw.rgb,grade,pc.cfg.x*fade),raw.a);\n"
             "}\n";
     }
     // ---- HDR output (F1 > Video > HDR; exec.c vk_hdr_encode): the window's SDR image -> its HDR10 / scRGB image.

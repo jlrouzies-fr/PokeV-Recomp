@@ -327,6 +327,29 @@ Forward draws, the visible sky and shading painted into albedo remain.
 Water has a separate experimental override below.
 Set the switch to zero to run the original lighting before discarding it.
 
+### Night lighting
+
+Night grading is opt-in. The directional beam retains a high elevation
+at night. Use its incoming spectrum before atmospheric attenuation as
+a proxy. The smooth weight uses (blue minus red) divided by luminance,
+from 0.35 to 1.0. It can also respond to strongly blue weather. No time
+or map is hard-coded. The diagnostic log prints the weight.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LARECOMP_WORLD_NIGHT_EV` | 0 | Attenuate the cold beam by up to eight stops, before calculating the atmosphere, reflections and GI. |
+| `LARECOMP_WORLD_NIGHT_CHROMA` | 1 | Retain this fraction of the incoming beam chroma at fixed luminance. |
+| `LARECOMP_WORLD_NIGHT_GRADE` | 0 | Fade the SDR pastel grade toward a less saturated shadow treatment and suppress pastel fog. Requires the pre-HUD pastel pass. |
+| `LARECOMP_WORLD_EMISSION_EV` | 0 | Material emission adjustment in stops, also active in daylight. Applies once before direct display and sampling. |
+| `LARECOMP_WORLD_NIGHT_KEY` | 0 | Optional log-average luminance target at the end of the traced outdoor water pass. Zero disables it. |
+
+The outdoor meter samples a 32×18 grid of the HDR buffer, excluding
+sky and zero radiance. Exposure increases by at most three stops.
+It adapts more slowly to darkness than to brightness. The gain applies
+to the camera image after transport, never to the light sources.
+The water, sky and opaque diagnostic captures precede this step.
+It shares the water pass's coverage limits.
+
 ### Traced water
 
 In isolated mode, `LARECOMP_WORLD_WATER=1` disables the screen and

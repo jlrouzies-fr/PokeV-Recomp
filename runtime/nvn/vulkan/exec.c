@@ -7365,6 +7365,8 @@ static VkImageView sun_mask;
 static bool skip_native_light;
 static float world_sky_mix;
 static bool world_relight, world_full, world_full_sun;
+static uint64_t world_night_frame;
+static float world_night_grade, world_night_weight;
 static bool room_active;
 static float room_exposure;
 static VkImageView world_air, water_emitters;
@@ -10777,7 +10779,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[48];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[50];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11575,7 +11577,9 @@ static TexBackend *pastel_pass(VkCommandBuffer cb, TexBackend *color, VkImageVie
         wash = strength < 0 ? 0 : strength > 100 ? 100 : strength;
     }
     VkImageView inputs[] = {depth, stencil, post_view(color)};
-    float pc[8] = {pastel_strength(), near_z, wash * .01f, color->height / 1080.f};
+    float night=world_night_frame==vk_frame_counter()+1?world_night_grade:0.f;
+    float pc[8] = {pastel_strength(), near_z, wash * .01f, color->height / 1080.f, night};
+    if (night>0.f && vk_frame_counter()%120==0) LOG("[world] adapting pastel %.2f\n",night);
     int nearest = post_nearest_count;
     post_nearest_count = 2;
     post_pass(cb, "pastel.frag", inputs, 3, dst, pc, false);
@@ -11830,6 +11834,26 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
                 portals=windows->frame==frame?windows->count:0;
                 if (portals) memcpy(world_pc+24,power,3*sizeof(float));
                 if (frame%120==0) LOG("[world] exterior source %u at %llu\n",channel,(unsigned long long)frame);
+            }
+        }
+        if (world_relight) {
+            // The game keeps elevation close to 40 degrees even at night.
+            // Classify the incoming beam before atmospheric extinction,
+            // never from pixel colour, wall clock or a particular map.
+            float *source=world_pc+24;
+            float y=.2126f*source[0]+.7152f*source[1]+.0722f*source[2];
+            float cold=(source[2]-source[0])/fmaxf(y,.001f);
+            float k=fminf(1.f,fmaxf(0.f,(cold-.35f)/.65f));
+            float night=k*k*(3.f-2.f*k);
+            float ev=fminf(0.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_NIGHT_EV",0)));
+            float saturation=fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_NIGHT_CHROMA",1)));
+            world_night_frame=vk_frame_counter()+1;
+            world_night_weight=night;
+            world_night_grade=night*fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_NIGHT_GRADE",0)));
+            if (night>0.f && y>0.f) {
+                for (int c=0;c<3;c++)
+                    source[c]=(source[c]+(y-source[c])*night*(1.f-saturation))*exp2f(ev*night);
+                if (frame%120==0) LOG("[world] night weight %.3f EV %.2f chroma %.2f\n",night,ev,saturation);
             }
         }
         if (world_relight && (gtao_env("LARECOMP_WORLD_DARK_TEST",0)>0 || !gtao_env("LARECOMP_WORLD_DIRECTIONAL",1)))
@@ -12362,7 +12386,13 @@ static void ssgi_apply(TexBackend *tb) {
             VkImageView inputs[]={world_aux,world_stencil,ssgi.material ? ssgi.material : ssgi.albedo};
             int saved_count=post_nearest_count;
             post_nearest_count=2;
+            // Scale only measured surface radiance, once, before both
+            // direct display and all subsequent mesh/BSDF path sampling.
+            float stops=fminf(8.f,fmaxf(-8.f,gtao_env("LARECOMP_WORLD_EMISSION_EV",0)));
+            float source_pc[32]={exp2f(stops)};
+            post_pc_big=source_pc;
             post_pass(cb,"world_emission.frag",inputs,3,radiance,NULL,false);
+            post_pc_big=pc;
             post_nearest_count=saved_count;
             src[7]=post_view(radiance);
             if (sun_dump && gtao_env("LARECOMP_WORLD_LIGHT_DUMP",0)) {
@@ -12970,6 +13000,25 @@ static void water_apply_pending(void) {
                 post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[2],NULL,false);
                 LOG("[world] traced background %ux%u\n",tb->width,tb->height);
             }
+        }
+        // Camera adaptation after the complete HDR scene. Exclude sky
+        // samples from the meter and leave black exactly black.
+        float key=gtao_env("LARECOMP_WORLD_NIGHT_KEY",0);
+        if (world_night_weight>0 && key>0 && tb->width==db->width && tb->height==db->height) {
+            static uint64_t previous;
+            uint64_t f=vk_frame_counter();
+            bool valid=previous && previous==f;
+            unsigned k=f&1;
+            TexBackend *meter=post_image_f(48+k,1,1,VK_FORMAT_R32_SFLOAT);
+            VkImageView old=valid?post_view(post_image_f(49-k,1,1,VK_FORMAT_R32_SFLOAT)):target;
+            VkImageView samples[]={target,dnow,old};
+            float controls[32]={fminf(.18f,key),3.f*world_night_weight,valid};
+            post_pc_big=controls;
+            post_pass(vk_cmd(),"world_adapt.frag",samples,3,meter,NULL,false);
+            VkImageView gain=post_view(meter);
+            post_pass_ex(vk_cmd(),"world_gain.frag",&gain,1,tb,NULL,false,NULL,3);
+            previous=f+1;
+            if (pair) LOG("[world] night meter key %.4f\n",key);
         }
         post_pc_big=saved;
         post_nearest_count=nearest;
