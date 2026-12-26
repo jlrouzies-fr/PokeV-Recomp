@@ -34,7 +34,10 @@ with tempfile.TemporaryDirectory() as folder:
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--log", type=Path)
+parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
 args = parser.parse_args()
+if args.history and not args.log:
+    parser.error("--history requires --log")
 if args.log:
     log = args.log.read_text(encoding="utf-8", errors="replace")
     for marker in ("validation enabled (stop on error)", "validation run: ending", "[world] live BVH ready",
@@ -58,6 +61,19 @@ if args.log:
         assert rgb.getextrema() == ((0, 255),) * 3
         r, g, b = rgb.split()
         assert r.tobytes() == g.tobytes() == b.tobytes()
+    if args.history:
+        rows = re.findall(r"retained (\d+)/(\d+) index-misses (\d+)", log)
+        assert any(int(n) > 0 for n, cap, misses in rows), "No offscreen geometry retained"
+        assert all(int(n) <= int(cap) and int(misses) == 0 for n, cap, misses in rows)
+        from PIL import ImageChops
+        with Image.open(args.log.parent / "build" / "current.png") as im:
+            live = im.convert("RGB").getchannel(0)
+            assert live.size == r.size
+            darkened = sum(ImageChops.subtract(live, r).histogram()[3:])
+            brightened = sum(ImageChops.subtract(r, live).histogram()[3:])
+        print(f"Retained geometry darkened {darkened} shadow pixels, brightened {brightened}")
+        assert darkened > 0 and brightened == 0, "Inconsistent history visibility"
+        assert "[world] weather 1 transform" in log
     stats = re.findall(r"grass (\d+) actors (\d+) water-next (\d+)/(\d+)", log)
     assert any(int(grass) and int(actor) for grass, actor, _, _ in stats)
     assert all(int(n) <= int(cap) for _, _, n, cap in stats)

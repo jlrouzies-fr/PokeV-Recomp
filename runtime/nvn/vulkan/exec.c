@@ -8214,7 +8214,7 @@ static void draw_(CmdRec *r, bool indexed);
 static float world_pc[32];
 
 
-static TexBackend *sun_dump, *bounce_dump;
+static TexBackend *sun_dump, *bounce_dump, *live_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -9021,7 +9021,17 @@ static void draw_(CmdRec *r, bool indexed) {
         point_scene[0]=point_scene[1]=0;
         if (!sw_cb && vk_frame_counter() >= vk_world_from) {
             vk_end_pass();
-            point_scene[0]=vk_ray_scene_address(NULL);
+            // The local-light variant uses the same cb5 inverse and eye.
+            // Provide them even when this light precedes the sun.
+            Range cb5=st.ubuf[1][2];
+            float view[20];
+            bool have_view=cb5.addr && cb5.size>=20*16;
+            if (have_view) {
+                const float *data=(const float *)(uintptr_t)cb5.addr;
+                memcpy(view,data+12*4,64);
+                memcpy(view+16,data+19*4,16);
+            }
+            point_scene[0]=vk_ray_scene_address(have_view ? view : NULL);
             point_scene[1]=vk_ray_vertices();
             static bool logged;
             if (!logged && point_scene[0]) {
@@ -10637,7 +10647,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[27];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[28];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11650,7 +11660,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     memcpy(pc+23, &hi, 4);
     pc[24] = mw;
     pc[25] = mh;
-    pc[28] = fminf(.06f, fmaxf(.001f, gtao_env("LARECOMP_SUN_RADIUS", .016f)));
+    pc[28] = fminf(.06f, fmaxf(.001f, gtao_env("LARECOMP_SUN_RADIUS", vk_ray_world ? .005f : .016f)));
     pc[29] = fminf(1, fmaxf(0, gtao_env("LARECOMP_SUN_STRENGTH", 1)));
     if (vk_ray_world) {
         pc[29] = gtao_env("LARECOMP_WORLD_RAYS", 8.f);
@@ -11671,6 +11681,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         TexBackend *params=post_image_f(26,4,1,VK_FORMAT_R32G32B32A32_SFLOAT);
         float none[32]={0};
         bool valid=atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
+        none[12]=atmosphere.rows[12]=(float)vk_ray_history_first();
         post_pc_big=valid ? atmosphere.rows : none;
         if (valid) in[3]=atmosphere.map;
         else atmosphere.map=normal;
@@ -11682,6 +11693,14 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     }
     post_pc_big=pc;
     post_pass(vk_cmd(),vk_ray_world ? "world.frag" : "sun.frag",in,vk_ray_world ? 5 : 3,dst,NULL,false);
+    if (vk_ray_world && frame == (uint64_t)gtao_env("LARECOMP_SUN_DUMP",0) &&
+        gtao_env("LARECOMP_HISTORY_COMPARE",0)) {
+        // Trace the same rays again with retained candidates excluded.
+        live_dump=post_image(27,mw,mh);
+        pc[29]=-pc[29];
+        post_pass(vk_cmd(),"world.frag",in,5,live_dump,NULL,false);
+        pc[29]=-pc[29];
+    }
     post_pc_big=saved;
     post_nearest_count=nearest;
     sun_mask=post_view(dst);
@@ -11836,6 +11855,10 @@ static void ssgi_apply(TexBackend *tb);
 static TexBackend *skin_pair[2];
 static uint64_t skin_pair_frame;
 void vk_save_skin_pair(uint64_t frame) {
+    if (live_dump) {
+        renderer_save_texture_tex(live_dump, "build/current.png");
+        live_dump=NULL;
+    }
     if (bounce_dump) {
         renderer_save_texture_tex(bounce_dump, "build/bounce.png");
         bounce_dump = NULL;

@@ -463,7 +463,7 @@ static struct {
     VkPipelineLayout layout;
     VkPipeline resolve;
     bool retain;
-    float eye[4];
+    float eye[4],inverse[16];
     uint64_t seq, sampled;
     bool built;
 } live;
@@ -495,7 +495,7 @@ static const char history_source[] =
     "layout(push_constant) uniform Params {\n"
     "    uvec2 mesh,indexTable,history;\n"
     "    uint first,capacity;\n"
-    "    vec4 eye;\n"
+    "    vec4 eye;mat4 invVP;\n"
     "} pc;\n"
     "void main(){\n"
     "    uint slot=gl_GlobalInvocationID.x;\n"
@@ -517,6 +517,16 @@ static const char history_source[] =
     "        table.v[slot]=uvec4(entry.x,0,0,0);\n"
     "    }else{\n"
     "        table.v[slot].z++;\n"
+    "        mat4 vp=inverse(pc.invVP);\n"
+    "        bool inside=true;\n"
+    "        for(uint i=0;i<3;i++){\n"
+    "            vec4 h=vp*vec4(uintBitsToFloat(cache.v[from+i].xyz),1.);\n"
+    "            inside=inside&&all(lessThan(abs(h.xy),vec2(.995*h.w)));\n"
+    "        }\n"
+    "        if(inside){\n"
+    "            if(entry.z>15u)table.v[slot]=uvec4(0);\n"
+    "            return;\n"
+    "        }\n"
     "        uint dst=atomicAdd(mesh.stats[11],1u);\n"
     "        if(dst>=pc.capacity)return;\n"
     "        for(uint i=0;i<3;i++)mesh.v[3u*(pc.first+dst)+i]=cache.v[from+i];\n"
@@ -524,7 +534,7 @@ static const char history_source[] =
     "}\n";
 
 static bool history_init(VkDevice dev) {
-    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
     VkPipelineLayoutCreateInfo li = {.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .pushConstantRangeCount=1, .pPushConstantRanges=&range};
     if (vkCreatePipelineLayout(dev,&li,NULL,&live.layout)!=VK_SUCCESS) return false;
@@ -544,9 +554,10 @@ static void history_resolve(VkCommandBuffer cmd) {
     struct {
         VkDeviceAddress mesh,index,history;
         uint32_t first,capacity;
-        float eye[4];
-    } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0}};
+        float eye[4],inverse[16];
+    } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0}};
     memcpy(pc.eye, live.eye, sizeof pc.eye);
+    memcpy(pc.inverse,live.inverse,sizeof pc.inverse);
     vk_full_barrier(cmd);
     rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.resolve);
     rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof pc,&pc);
@@ -621,13 +632,17 @@ fail:
     return false;
 }
 
+uint32_t vk_ray_history_first(void) { return WORLD_MAX + WATER_MAX; }
 uint64_t vk_ray_vertices(void) { return capture.addr + WORLD_HEADER; }
 
 static uint64_t world_build(const float *camera) {
     if (!initialized) return 0;
     // A local light can request the acceleration structure before the
     // directional pass supplies the camera. Use the last valid eye then.
-    if (camera) memcpy(live.eye, camera+16, 3*sizeof(float));
+    if (camera) {
+        memcpy(live.eye, camera+16, 3*sizeof(float));
+        memcpy(live.inverse,camera,16*sizeof(float));
+    }
     if (!live.built) {
         if (live.retain) history_resolve(vk_cmd());
         rec_CmdExecuteCommands(vk_cmd(), 1, &live.build);

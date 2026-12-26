@@ -304,7 +304,9 @@ char *world_vertex(const char *source, bool terrain) {
     static const char inverse_camera[] =
         " if(enabled!=0u){\n"
         "  mat4 vp=mat4(uintBitsToFloat(cb5[0]),uintBitsToFloat(cb5[1]),uintBitsToFloat(cb5[2]),uintBitsToFloat(cb5[3]));\n"
-        "  world=inverse(vp)*gl_Position;\n"
+        "  mat3 basis=mat3(vp[0].xyw,vp[1].xyw,vp[2].xyw);\n"
+        "  if(abs(determinant(basis))>.00001)world=vec4(inverse(basis)*(gl_Position.xyw-vp[3].xyw),1.);\n"
+        "  else world=inverse(vp)*gl_Position;\n"
         " }\n";
     char tail[sizeof prefix + sizeof inverse_camera + 64];
     snprintf(tail,sizeof tail,"%s%s}\n",prefix,terrain ? "world=vec4(v1.xyz,1.);\n" : inverse_camera);
