@@ -27,6 +27,7 @@
 #include "fur.h"
 #include "ray_capture.h"
 #include "ray_scene.h"
+#include "ray_view.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -12089,22 +12090,27 @@ static void ssgi_apply(TexBackend *tb) {
             // A gap or resolution change seeds the new history from this frame.
             static uint64_t last;
             static uint32_t width,height;
-            static float matrices[32];
-            bool valid=last==frame && width==hw && height==hh;
+            static float previous[16], eye[3];
+            float reprojection[32]={0};
+            float dx=pc[16]-eye[0], dy=pc[17]-eye[1], dz=pc[18]-eye[2];
+            bool valid=last==frame && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
+                       ray_clip_transform(reprojection,previous,pc);
+            reprojection[16]=(float)w;
+            reprojection[17]=(float)h;
+            reprojection[18]=valid ? 1.f : 0.f;
             int k=frame&1;
             VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
             TexBackend *meta=post_image_f(22+k,hw,hh,fmt);
             TexBackend *out=post_image_f(24+k,hw,hh,fmt);
-            post_pass(cb,"world_surface.frag",src,2,meta,NULL,false);
-            memcpy(matrices,pc,16*sizeof(float));
-            if (!valid) memcpy(matrices+16,pc,16*sizeof(float));
-            post_pc_big=matrices;
+            post_pass(cb,"world_surface.frag",src,3,meta,NULL,false);
+            post_pc_big=reprojection;
             VkImageView history[4]={post_view(raw),post_view(meta),
                 valid ? post_view(post_image_f(25-k,hw,hh,fmt)) : post_view(raw),
                 valid ? post_view(post_image_f(23-k,hw,hh,fmt)) : post_view(meta)};
             post_pass(cb,"world_temporal.frag",history,4,out,NULL,false);
-            memcpy(matrices+16,pc,16*sizeof(float));
-            last=frame+1; width=hw; height=hh;
+            memcpy(previous,pc,sizeof previous);
+            memcpy(eye,pc+16,sizeof eye);
+            last=frame+1; width=w; height=h;
             raw=out;
             post_pc_big=pc;
         }

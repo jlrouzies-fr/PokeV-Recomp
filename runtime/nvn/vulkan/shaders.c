@@ -484,14 +484,14 @@ static const char *builtin_src(const char *name, int *stage) {
             "#version 460\n"
             "layout(binding=0) uniform sampler2D dep;\n"
             "layout(binding=1) uniform sampler2D norms;\n"
+            "layout(binding=2) uniform sampler2D albedo;\n"
             "layout(location=0) out vec4 meta;\n"
             "void main(){\n"
             "    ivec2 p=min(ivec2(gl_FragCoord.xy*2.),textureSize(dep,0)-1);\n"
             "    uvec3 b=uvec3(round(texelFetch(norms,p,0).rgb*255.));\n"
             "    vec2 e=vec2(b.x*16u+(b.y>>4),(b.y&15u)*256u+b.z)*(2./4095.)-1.;\n"
-            "    vec3 n=vec3(e,1.-abs(e.x)-abs(e.y));\n"
-            "    if(n.z<0.)n.xy=(1.-abs(n.yx))*sign(n.xy);\n"
-            "    meta=vec4(normalize(n),texelFetch(dep,p,0).r);\n"
+            "    float luma=dot(texelFetch(albedo,p,0).rgb,vec3(.2126,.7152,.0722));\n"
+            "    meta=vec4(e,sqrt(max(luma,0.)),texelFetch(dep,p,0).r);\n"
             "}\n";
     }
     if (!strcmp(name, "world_temporal.frag")) {
@@ -502,18 +502,25 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(binding=1) uniform sampler2D surface;\n"
             "layout(binding=2) uniform sampler2D previous;\n"
             "layout(binding=3) uniform sampler2D oldSurface;\n"
-            "layout(push_constant) uniform Reprojection {mat4 invVP;mat4 oldInvVP;} pc;\n"
+            "layout(push_constant) uniform Reprojection {mat4 toPrevious;vec4 dims;} pc;\n"
+            "vec3 normalOf(vec2 e){\n"
+            "    vec3 n=vec3(e,1.-abs(e.x)-abs(e.y));\n"
+            "    if(n.z<0.)n.xy=(1.-abs(n.yx))*sign(n.xy);\n"
+            "    return normalize(n);\n"
+            "}\n"
             "layout(location=0) out vec4 color;\n"
             "void main(){\n"
             "    ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(light,0);\n"
             "    color=texelFetch(light,p,0);\n"
             "    vec4 meta=texelFetch(surface,p,0);\n"
-            "    if(meta.w<=0.)return;\n"
-            "    vec2 uv=(vec2(p)+.75)/vec2(size);\n"
-            "    vec4 clip=inverse(pc.oldInvVP)*(pc.invVP*vec4((uv*2.-1.)*vec2(1,-1),meta.w,1));\n"
+            "    if(meta.w<=0.||pc.dims.z==0.)return;\n"
+            "    vec3 N=normalOf(meta.xy);\n"
+            "    vec2 uv=min(vec2(p)*2.+1.5,pc.dims.xy-.5)/pc.dims.xy;\n"
+            "    vec4 clip=pc.toPrevious*vec4((uv*2.-1.)*vec2(1,-1),meta.w,1);\n"
             "    if(clip.w<=0.)return;\n"
             "    vec3 ndc=clip.xyz/clip.w;\n"
-            "    vec2 q=(ndc.xy*vec2(.5,-.5)+.5)*vec2(size)-.75;\n"
+            "    if(!(ndc.z>0.&&ndc.z<=1.))return;\n"
+            "    vec2 q=(ndc.xy*vec2(.5,-.5)+.5)*pc.dims.xy*.5-.75;\n"
             "    if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(size-1))))return;\n"
             "    vec4 old=vec4(0);\n"
             "    float weight=0.;\n"
@@ -522,7 +529,8 @@ static const char *builtin_src(const char *name, int *stage) {
             "        vec4 m=texelFetch(oldSurface,c,0);\n"
             "        float dz=abs(m.w-ndc.z)/max(ndc.z,1e-6);\n"
             "        vec2 w=mix(1.-fract(q),fract(q),vec2(o));\n"
-            "        float a=w.x*w.y*smoothstep(.72,.97,dot(meta.xyz,m.xyz))*(1.-smoothstep(.002,.016,dz));\n"
+            "        float material=1.-smoothstep(.06,.22,abs(meta.z-m.z));\n"
+            "        float a=w.x*w.y*material*smoothstep(.72,.97,dot(N,normalOf(m.xy)))*(1.-smoothstep(.002,.016,dz));\n"
             "        weight+=a;\n"
             "        old+=a*texelFetch(previous,c,0);\n"
             "    }\n"
@@ -1257,7 +1265,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  if (pc.prj.z == 3.0) { o = vec4(vec3(fract(dist / 5.0)), 1.0); return; }\n"  // (debug: 5 m bands)
                 "  float radius = pc.prm.x;\n"
                 "  vec2 rUV = 0.5 * radius / (dist * pc.prj.xy);\n"  // (the radius in uv at that distance)
-                // (at most 160 of the picture's pixels - 80 of the AO's texels when it was half size: a close-up - a cutscene's Pokémon a metre or two away - put the 1.5 m
+                // (at most 160 of the picture's pixels - 80 of the AO's texels when it was half size: a close-up - a cutscene's PokÃ©mon a metre or two away - put the 1.5 m
                 // radius across half the picture, its few steps far apart, and the noise left a grid over smooth bodies and
                 // stripes on the ground the blur couldn't hide)
                 "  rUV *= min(1.0, 160.0 / (rUV.x * pc.sz.z));\n"

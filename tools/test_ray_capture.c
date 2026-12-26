@@ -4,6 +4,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static void test_reprojection(void) {
+    // Reversed depth projection at a distant world origin. The fourth row
+    // requires pivoting and a column-major translation must land in X.
+    float p[16] = {1,0,0,0, 0,1,0,0, 24000,520,-8070,10, 0,0,-1,0};
+    float curr[16], out[16];
+    for (int i=0;i<16;++i) curr[i]=p[i];
+    assert(ray_clip_transform(out,p,p));
+    for (int i=0;i<16;++i) assert(fabsf(out[i]-(i%5==0))<1e-6f);
+    curr[8]+=2.5f;
+    curr[9]-=.625f;
+    assert(ray_clip_transform(out,p,curr));
+    assert(fabsf(out[8]-2.5f)<1e-6f && fabsf(out[9]+.625f)<1e-6f);
+    for (int c=0;c<4;c++) for (int r=0;r<4;r++) {
+        double reconstructed=0;
+        for (int k=0;k<4;k++) reconstructed+=p[k*4+r]*out[c*4+k];
+        assert(fabs(reconstructed-curr[c*4+r])<1e-5);
+    }
+    curr[9]=NAN;
+    assert(!ray_clip_transform(out,p,curr));
+    p[0]=0;
+    assert(!ray_clip_transform(out,p,p));
+}
+
 static void test_refresh(void) {
     RayView view = {0}, previous = {0};
     float pc[32] = {0};
@@ -34,6 +57,7 @@ static void test_refresh(void) {
 }
 
 int main(void) {
+    test_reprojection();
     test_refresh();
     const char *vert =
         "#version 460\n"

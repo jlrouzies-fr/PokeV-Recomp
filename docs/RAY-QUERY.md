@@ -215,9 +215,13 @@ gradient, scaled by sun power. The last bounce also checks sky visibility.
 The renderer keeps the original material BRDF
 and environment probes. Distance-weighted occlusion comes from first hits.
 A two-scale depth and normal filter precedes temporal reprojection.
-Each frame rotates the path sequence. Reprojection rejects inconsistent
-depth and normals, clamps to the current neighborhood and resets on
-resolution changes or skipped frames.
+Each frame rotates the path sequence. A double-precision solve maps this
+frame's clip coordinates directly into the previous clip space, avoiding
+a per-pixel matrix inverse and a round trip through large world coordinates.
+Reprojection rejects inconsistent depth, normals and diffuse brightness.
+It clamps retained light to the current neighborhood. Camera jumps over
+eight metres, invalid transforms, resolution changes or skipped frames
+start with fresh samples.
 World lighting replaces the optional GTAO and SSGI passes on supported
 frames. Other rendering paths may still use the base renderer.
 
