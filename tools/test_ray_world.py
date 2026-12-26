@@ -153,7 +153,7 @@ if args.log:
         folder = args.log.parent / "build"
         with Image.open(folder / "pair_native.png") as original, Image.open(folder / "pair_traced.png") as traced:
             assert original.size == traced.size
-            assert tuple((n + 1) // 2 for n in original.size) == rgb.size
+            assert rgb.size in (original.size, tuple((n + 1) // 2 for n in original.size))
             assert ImageChops.difference(original.convert("RGB"), traced.convert("RGB")).getbbox()
             if args.dark:
                 assert not traced.convert("RGB").getbbox(), "Residual light after replacing native RGB"

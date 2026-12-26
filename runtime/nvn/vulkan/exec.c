@@ -7364,7 +7364,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 static VkImageView sun_mask;
 static bool skip_native_light;
 static float world_sky_mix;
-static bool world_relight;
+static bool world_relight, world_full;
 static bool room_active;
 static float room_exposure;
 static VkImageView world_air;
@@ -11794,6 +11794,13 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         world_pc[29] = gtao_env("LARECOMP_WORLD_PATHS", 6.f);
         world_pc[27] = gtao_env("LARECOMP_WORLD_GI", .7f);
     }
+    world_full=vk_ray_world && gtao_env("LARECOMP_WORLD_FULL",0)>0 &&
+               gtao_env("LARECOMP_WORLD_RELIGHT",0)>0 &&
+               (double)frame>=gtao_env("LARECOMP_WORLD_RELIGHT_FROM",0);
+    if (world_full) {
+        mw=(uint32_t)pc[26]; mh=(uint32_t)pc[27];
+        pc[24]=mw; pc[25]=mh;
+    }
     VkImageView in[] = {depth,normal,native,normal,normal};
     TexBackend *dst = post_image(20,mw,mh);
     int nearest=post_nearest_count;
@@ -12275,6 +12282,7 @@ static void ssgi_apply(TexBackend *tb) {
     memcpy(pc, gtao.pc, sizeof pc);  // (the camera: gtao_before_lighting)
     uint32_t w = (uint32_t)pc[26], h = (uint32_t)pc[27], hw = (w + 1) / 2, hh = (h + 1) / 2;
     if (!w || !h || !gtao.depth) return;
+    if (vk_ray_world && sun_mask && world_full) { hw=w; hh=h; }
     pc[20] = gtao_env("LARECOMP_SSGI_RADIUS", 4.0f);
     pc[21] = getenv("LARECOMP_SSGI_STRENGTH") ? gtao_env("LARECOMP_SSGI_STRENGTH", 1.0f) : g_settings.ssgi_strength / 100.0f;
     pc[24] = (float)hw, pc[25] = (float)hh;
@@ -12341,6 +12349,7 @@ static void ssgi_apply(TexBackend *tb) {
         world_pc[29]=32.f*nrows+floorf(fminf(24.f,fmaxf(1.f,paths)));
         // Bits 0-4 hold the path count, 5-15 the light table row count.
         if (emission) world_pc[29]+=65536.f;
+        if (world_full) world_pc[29]+=1048576.f;
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
         TexBackend *reflection=NULL;
         if (glossy) {
@@ -12392,16 +12401,17 @@ static void ssgi_apply(TexBackend *tb) {
             static uint64_t last;
             static uint32_t width,height;
             static float previous[16], eye[3], previous_sky;
-            static bool previous_relight, previous_room;
+            static bool previous_relight, previous_room, previous_full;
             float reprojection[32]={0};
             float dx=pc[16]-eye[0], dy=pc[17]-eye[1], dz=pc[18]-eye[2];
-            bool valid=last==frame && room_active==previous_room && previous_relight==world_relight && previous_sky==world_sky_mix && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
+            bool valid=last==frame && world_full==previous_full && room_active==previous_room && previous_relight==world_relight && previous_sky==world_sky_mix && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
                        ray_clip_transform(reprojection,previous,pc);
             reprojection[16]=(float)w;
             reprojection[17]=(float)h;
             reprojection[18]=valid ? 1.f : 0.f;
             reprojection[19]=room_active?.96f:.82f;
             previous_room=room_active;
+            previous_full=world_full;
             TexBackend *out=post_image_f(24+k,hw,hh,fmt);
             post_pc_big=reprojection;
             VkImageView history[4]={post_view(raw),post_view(meta),

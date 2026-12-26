@@ -264,6 +264,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_LOCAL` | 1 | Trace active point emitters at diffuse receivers and secondary hits in isolated mode |
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
+| `LARECOMP_WORLD_FULL` | 0 | In isolated mode trace at the full depth-buffer size. This quadruples the number of ray origins and increases memory usage |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_GLOSSY` | 1 | Additional glossy paths per ray pixel (0–4) on matched GGX materials. Zero disables glossy paths and local highlights |
 | `LARECOMP_WORLD_DARK_TEST` | 0 | Zero directional, local, emission and atmosphere power in isolated mode for light leak checks |
