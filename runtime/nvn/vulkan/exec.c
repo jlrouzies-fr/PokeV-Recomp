@@ -8327,7 +8327,7 @@ static bool water_path_enabled(void) {
 }
 
 
-static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *live_dump, *balance_dump;
+static TexBackend *sun_dump, *bounce_dump, *gloss_dump, *emission_dump, *live_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -10777,7 +10777,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[47];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[48];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -12137,6 +12137,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(balance_dump, "build/balance.png");
         balance_dump = NULL;
     }
+    if (emission_dump) {
+        renderer_save_texture_tex(emission_dump, "build/emitters.png");
+        emission_dump=NULL;
+    }
     if (gloss_dump) {
         renderer_save_texture_tex(gloss_dump, "build/gloss.png");
         gloss_dump = NULL;
@@ -12361,10 +12365,35 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"world_emission.frag",inputs,3,radiance,NULL,false);
             post_nearest_count=saved_count;
             src[7]=post_view(radiance);
+            if (sun_dump && gtao_env("LARECOMP_WORLD_LIGHT_DUMP",0)) {
+                emission_dump=post_image(47,w,h);
+                post_pass(cb,"bounce_view.frag",&src[7],1,emission_dump,NULL,false);
+            }
             if (vk_frame_counter()%120==0) LOG("[world] masked emission active\n");
         }
         unsigned nlights=world_relight && !gtao_env("LARECOMP_WORLD_DARK_TEST",0) &&
-            gtao_env("LARECOMP_WORLD_LOCAL",1) && world_emitters.frame==vk_frame_counter()+1 ? world_emitters.count : 0;
+            gtao_env("LARECOMP_WORLD_LOCAL",0) && world_emitters.frame==vk_frame_counter()+1 ? world_emitters.count : 0;
+        // Diagnose authored fill by position, never by submission index.
+        // Frame-to-frame culling can reorder or remove light volumes.
+        const char *omit=ENV("LARECOMP_WORLD_OMIT_LIGHT");
+        if (nlights && omit) {
+            float x,y,z;
+            if (sscanf(omit,"%f,%f,%f",&x,&y,&z)==3) {
+                unsigned kept=0;
+                for (unsigned i=0;i<nlights;i++) {
+                    const float *a=world_emitters.lights[i];
+                    float dx=a[0]-x,dy=a[1]-y,dz=a[2]-z;
+                    if (dx*dx+dy*dy+dz*dz<.01f) {
+                        if (sun_dump) LOG("[world] omitted %.4f %.4f %.4f range %.3f\n",a[0],a[1],a[2],a[3]);
+                        continue;
+                    }
+                    if (kept!=i) memcpy(world_emitters.lights[kept],a,sizeof(WorldLight));
+                    kept++;
+                }
+                nlights=kept;
+                world_emitters.count=kept;
+            }
+        }
         unsigned nrows=nlights;
         if (nlights) {
             WorldLight *rows=world_emitters.lights;

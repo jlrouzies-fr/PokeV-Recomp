@@ -10,6 +10,7 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
+parser.add_argument("--plaza", action="store_true", help="Check urban geometry and a material emission dump")
 parser.add_argument("--room", action="store_true", help="Check a house capture with traced window lighting")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
 parser.add_argument("--log", type=Path)
@@ -20,6 +21,8 @@ if args.water and not args.log:
     parser.error("--water requires --log")
 if args.dark and not args.log:
     parser.error("--dark requires --log")
+if args.plaza and (not args.log or args.room or args.history):
+    parser.error("--plaza requires a separate urban capture")
 if args.room and (not args.log or args.history):
     parser.error("--room requires --log and is separate from the outdoor --history check")
 if args.history and not args.log:
@@ -215,6 +218,11 @@ if args.log:
         apertures = re.findall(r"\[world\] sampling (\d+) apertures", log)
         assert apertures and all(0 < int(n) <= 16 for n in apertures)
         assert sum(int(row[4]) > 0 and int(row[5]) > 0 for row in counts) >= 2
+    elif args.plaza:
+        assert sum(min(map(int, row[3:])) > 0 for row in counts) >= 2
+        assert "[world] masked emission active" in log
+        assert "[world] mesh lights " in log
+        assert "[vk] saved build/emitters.png" in log
     else:
         assert outdoor >= 2, "Need multiple outdoor frames with all geometry classes"
     from PIL import Image
@@ -277,7 +285,7 @@ if args.log:
         colors = re.findall(r"albedo refreshed (\d+) retained (\d+)", log)
         assert any(int(a) and int(b) for a,b in colors), "No offscreen albedo reused"
     stats = re.findall(r"grass (\d+) actors (\d+) water-next (\d+)/(\d+)", log)
-    assert any((args.room or int(grass)) and int(actor) for grass, actor, _, _ in stats)
+    assert any((args.room or args.plaza or int(grass)) and int(actor) for grass, actor, _, _ in stats)
     assert all(int(n) <= int(cap) for _, _, n, cap in stats)
     with Image.open(args.log.parent / "build" / "bounce.png") as im:
         transport = im.size
@@ -325,6 +333,10 @@ if args.log:
         print(len(cascades), "capture-only cascade draws")
     if args.room:
         print(len(apertures), "indoor samples with window geometry")
+    elif args.plaza:
+        with Image.open(args.log.parent / "build" / "emitters.png") as im:
+            assert im.convert("RGB").getbbox(), "No material sources"
+        print(len(counts), "plaza samples with emissive surfaces")
     else:
         print(outdoor, "outdoor samples with active geometry")
 print("World shaders validated")

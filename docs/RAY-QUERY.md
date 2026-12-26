@@ -270,7 +270,8 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_RELIGHT_FROM` | 0 | First frame using isolated lighting |
 | `LARECOMP_WORLD_RAYLEIGH` | 0 | Vertical optical depth at 550 nm in isolated mode (0–1) |
 | `LARECOMP_WORLD_AIR_ORDERS` | 5 | Atmospheric scatter orders (1–12), independent of the surface bounce limit |
-| `LARECOMP_WORLD_LOCAL` | 1 | Trace active point emitters at diffuse receivers and secondary hits in isolated mode |
+| `LARECOMP_WORLD_LOCAL` | 0 | Opt into authored point volumes, including unanchored fill lights |
+| `LARECOMP_WORLD_MESH_LIGHTS` | 1 in isolated mode | Direct sampling of observed emissive surfaces |
 | `LARECOMP_WORLD_EXTERIOR` | 1 | Recognize the tested house backdrop and sample its windows in isolated mode |
 | `LARECOMP_WORLD_ROOM_EV` | automatic | Override indoor metering with a fixed exposure gain in stops, 0–14 |
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
@@ -389,6 +390,15 @@ This requires history and emission. Disable direct sources separately
 with `LARECOMP_WORLD_DIRECTIONAL=0` and `LARECOMP_WORLD_LOCAL=0`
 to inspect the indirect contribution of emitting surfaces. The
 directional switch also switches off atmospheric scattering.
+
+Isolated mode defaults to observed emissive surfaces and the directional
+source. Authored point volumes can illuminate large areas without any
+fixture at their origin. To audit them, enable `LARECOMP_WORLD_LOCAL=1`
+and `LARECOMP_WORLD_LIGHT_DUMP=1` on a sun dump frame. Read the emitter
+coordinates from the log and compare with `build/emitters.png` (material
+radiance before lighting). Repeat with `LARECOMP_WORLD_OMIT_LIGHT=x,y,z`
+to exclude sources within 10 cm of a world position. Draw order is
+unstable across camera moves. The filter only affects the traced pass.
 
 The matched instanced point-light draw supplies up to 1024 positive
 emitters per frame. The transport pass evaluates distance attenuation

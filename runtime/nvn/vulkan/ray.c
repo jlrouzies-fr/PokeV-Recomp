@@ -758,7 +758,9 @@ static bool history_init(VkDevice dev) {
         vkDestroyShaderModule(dev,ci.stage.module,NULL);
     }
     if (r!=VK_SUCCESS) return false;
-    if (ENV("LARECOMP_WORLD_MESH_LIGHTS") && atoi(ENV("LARECOMP_WORLD_MESH_LIGHTS"))) {
+    // Prefer measured surface emission to authored fill volumes in isolated mode.
+    const char *mesh_option=ENV("LARECOMP_WORLD_MESH_LIGHTS");
+    if (mesh_option ? atoi(mesh_option) : (ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT")))) {
         ci.stage.module=vk_compile_glsl(distribution_source,STAGE_COMPUTE,"mesh lights");
         if (!ci.stage.module) return false;
         r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,NULL,&live.distribution);
