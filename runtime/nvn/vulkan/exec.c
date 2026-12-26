@@ -2375,11 +2375,18 @@ static void mark_dynamic(Prog *p) {
     if (!set_reuse_on()) return;
     uint32_t lim = g_vk.props.limits.maxDescriptorSetUniformBuffersDynamic, n = 0;
     if (lim > 32) lim = 32;
+    // Object motion binds the same vertex layout twice (current and previous).
+    // Leave excess vertex buffers static. Fragment bindings can use the rest.
+    uint32_t vertex_left = lim / 2;
     static const int8_t tier_of[20] = {2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 1, 3};
     for (int tier = 0; tier <= 4; tier++)
         for (int i = 0; i < p->nbinds && n < lim; i++) {
             VkBindingInfo *b = &p->binds[i];
             if (b->set > 1 || b->type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || b->binding >= 20 || tier_of[b->binding] != tier) continue;
+            if (b->set == 0) {
+                if (!vertex_left) continue;
+                vertex_left--;
+            }
             b->type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
             n++;
         }
