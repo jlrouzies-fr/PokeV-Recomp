@@ -250,6 +250,9 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_BOUNCES` | 2 | Secondary surfaces per path, 1–3 |
 | `LARECOMP_WORLD_GI` | 0.7 | Indirect diffuse contribution |
 | `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
+| `LARECOMP_WORLD_RELIGHT` | 0 | Replace lit opaque RGB with isolated ray-query sun and diffuse transport |
+| `LARECOMP_WORLD_RELIGHT_FROM` | 0 | First frame using isolated lighting |
+| `LARECOMP_WORLD_DARK_TEST` | 0 | Zero sun power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
 | `LARECOMP_WORLD_SKY_FROM` | 0 | First frame for the sky replacement, for controlled comparisons |
 | `LARECOMP_WORLD_BALANCE` | 0 | With a sun dump, write the lighting contributions to `build/balance.png` |
@@ -257,6 +260,17 @@ frames. Other rendering paths may still use the base renderer.
 
 For outdoor validation enable Vulkan validation, set `LARECOMP_SUN_FROM`
 to a frame after loading and `LARECOMP_SUN_DUMP` to a later frame.
+
+In isolated mode, geometry pixels get albedo times the sum of visible
+Lambertian sunlight and traced diffuse bounces. The old RGB has zero
+blend weight. Misses return black. Native probes, weather mask, additive
+GI gain, post-process skin diffusion and AO are excluded. The renderer
+still runs the native pass and preserves its alpha, background, and later
+forward draws. Painted shading in albedo is not removed. Local lights
+in the replaced buffer and specular transport are not yet reconstructed.
+For a source-off control, capture a nonzero sun dump frame with relighting
+and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.
+This checks the raw bounce visualization independently of the final HUD.
 
 The optional balance image stores linear fractions as UNORM8. Blue marks
 geometry. Red is the traced diffuse share (including any traced sky) of the composite luminance, and

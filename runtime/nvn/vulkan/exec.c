@@ -7356,6 +7356,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 // them); NULL for programs without dynamic buffers (compute).
 static VkImageView sun_mask;
 static float world_sky_mix;
+static bool world_relight;
 static _Thread_local uint64_t point_scene[2];
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
@@ -9057,6 +9058,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool lighting = gtao_is_lighting(pr);
     if (lighting) {
         sun_mask = VK_NULL_HANDLE;
+        world_relight = false;
         gtao_before_lighting(pr);
         if (vk_ray_world && !sun_mask && vk_frame_counter() >= vk_world_from) {
             static int misses;
@@ -11694,12 +11696,18 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
     if (vk_ray_world) {
         TexBackend *params=post_image_f(26,8,1,VK_FORMAT_R32G32B32A32_SFLOAT);
         float params_pc[32]={0};
-        bool valid=atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
+        world_relight=gtao_env("LARECOMP_WORLD_RELIGHT",0)>0 &&
+                      (double)frame>=gtao_env("LARECOMP_WORLD_RELIGHT_FROM",0);
+        if (world_relight && gtao_env("LARECOMP_WORLD_DARK_TEST",0)>0)
+            memset(world_pc+24,0,3*sizeof(float));
+        bool valid=!world_relight && atmosphere.frame==frame+1 && atmosphere.map && gtao_env("LARECOMP_WORLD_WEATHER",1);
         if (valid) memcpy(params_pc,atmosphere.rows,12*sizeof(float));
         params_pc[12]=(float)vk_ray_history_first();
         bool sky_active=pr->world_probe && (double)frame>=gtao_env("LARECOMP_WORLD_SKY_FROM",0);
         world_sky_mix=sky_active ? fminf(1.f,fmaxf(0.f,gtao_env("LARECOMP_WORLD_SKY",0.f))) : 0.f;
+        if (world_relight) world_sky_mix=1.f;
         params_pc[13]=world_sky_mix;
+        params_pc[14]=world_relight;
         // Project secondary hits relative to the camera. Avoid cancellation
         // at large world coordinates and a matrix inverse per GI fragment.
         float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc[16],pc[17],pc[18],1};
@@ -11973,7 +11981,7 @@ static void gtao_apply_pending(void) {
         post_pc_big = NULL;
     }
     if (ssgi_on() && ssgi.albedo) ssgi_apply(tb);
-    if (sss_stencil && ssgi.albedo) sss_apply(tb);
+    if (!world_relight && sss_stencil && ssgi.albedo) sss_apply(tb);
     sss_stencil = VK_NULL_HANDLE;
     ssgi.albedo = VK_NULL_HANDLE;  // (this frame's G-buffer's: its texture may be gone by the next)
 }
@@ -12121,9 +12129,10 @@ static void ssgi_apply(TexBackend *tb) {
             static uint64_t last;
             static uint32_t width,height;
             static float previous[16], eye[3], previous_sky;
+            static bool previous_relight;
             float reprojection[32]={0};
             float dx=pc[16]-eye[0], dy=pc[17]-eye[1], dz=pc[18]-eye[2];
-            bool valid=last==frame && previous_sky==world_sky_mix && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
+            bool valid=last==frame && previous_relight==world_relight && previous_sky==world_sky_mix && width==w && height==h && dx*dx+dy*dy+dz*dz<64.f &&
                        ray_clip_transform(reprojection,previous,pc);
             reprojection[16]=(float)w;
             reprojection[17]=(float)h;
@@ -12136,7 +12145,7 @@ static void ssgi_apply(TexBackend *tb) {
             post_pass(cb,"world_temporal.frag",history,4,out,NULL,false);
             memcpy(previous,pc,sizeof previous);
             memcpy(eye,pc+16,sizeof eye);
-            last=frame+1; width=w; height=h; previous_sky=world_sky_mix;
+            last=frame+1; width=w; height=h; previous_sky=world_sky_mix; previous_relight=world_relight;
             raw=out;
             post_pc_big=pc;
         }
@@ -12147,7 +12156,17 @@ static void ssgi_apply(TexBackend *tb) {
         pc[26]=tb->width;
         pc[27]=tb->height;
         pc[30]=gtao_env("LARECOMP_WORLD_DEBUG",0);
-        VkImageView a[6] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),lit};
+        pc[31]=world_relight ? 1.f : 0.f;
+        if (world_relight) {
+            // Complete replacement of lit RGB on receivers. Alpha zero
+            // discards the destination through the kind-7 blend equation.
+            memcpy(pc+16,world_pc+24,3*sizeof(float));
+            memcpy(pc+20,world_pc+20,3*sizeof(float));
+            static bool logged_relight;
+            if (!logged_relight) LOG("[world] isolated sun transport frame %llu\n",(unsigned long long)frame);
+            logged_relight=true;
+        }
+        VkImageView a[7] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),lit,sun_mask};
         if (sun_dump && vk_ray_world) {
             bounce_dump=post_image(21,hw,hh);
             post_pass(cb,"bounce_view.frag",a,1,bounce_dump,NULL,false);
@@ -12156,11 +12175,11 @@ static void ssgi_apply(TexBackend *tb) {
             float debug=pc[30];
             pc[30]=-1.f;
             balance_dump=post_image(28,tb->width,tb->height);
-            post_pass(cb,"world_apply.frag",a,6,balance_dump,NULL,false);
+            post_pass(cb,"world_apply.frag",a,7,balance_dump,NULL,false);
             pc[30]=debug;
         }
         a[5]=a[0]; // never bind the live render target as its own input
-        post_pass_ex(cb, "world_apply.frag", a, 6, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        post_pass_ex(cb, "world_apply.frag", a, 7, tb, NULL, false, NULL, pc[30] ? 0 : 7);
         post_pc_big=NULL;
         post_nearest_count = saved;
         static int logged;

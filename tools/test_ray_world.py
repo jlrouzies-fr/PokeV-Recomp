@@ -9,10 +9,13 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--dark", action="store_true", help="Verify an isolated light-off capture")
 parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
 parser.add_argument("--log", type=Path)
 parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
 args = parser.parse_args()
+if args.dark and not args.log:
+    parser.error("--dark requires --log")
 if args.history and not args.log:
     parser.error("--history requires --log")
 
@@ -122,7 +125,13 @@ if args.log:
     assert all(int(n) <= int(cap) for _, _, n, cap in stats)
     with Image.open(args.log.parent / "build" / "bounce.png") as im:
         assert im.size == rgb.size
-        assert all(high - low > 20 for low, high in im.convert("RGB").getextrema())
+        if args.dark:
+            assert "[world] isolated sun transport frame" in log
+            assert "sun 0.00 0.00 0.00" in log
+            assert im.convert("RGB").getextrema() == ((0, 0),) * 3, "Unexpected radiance with no source"
+            print("Isolated path buffer is black with the light source disabled")
+        else:
+            assert all(high - low > 20 for low, high in im.convert("RGB").getextrema())
     cascades = [line for line in log.splitlines() if line.startswith("[world-draw]") and "depth=1024x1024x2" in line]
     if cascades:
         assert all("cap=3" in line for line in cascades), "Native caster rasterized"
