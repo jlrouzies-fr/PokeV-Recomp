@@ -914,3 +914,45 @@ uint32_t rt_sv_nuzlocke_exp(uint32_t ec, uint32_t old, uint32_t exp) {
     pthread_mutex_unlock(&lock);
     return out;
 }
+
+// BattleLab only reads the battle UI. Do not enable the challenge rules.
+#include <stdatomic.h>
+
+static int last_lab_view;
+RT_ON_RESET(lab_view_reset){last_lab_view=0;}
+// The ball selector is drawn in the command HUD and does not create
+// a modal view. Its state enum is stored on the selector instance.
+int lab_picker_state(uint64_t slot){
+    uint64_t self=lua_table((const uint8_t*)slot);
+    const uint8_t *state=lua_at(lua_table(lua_at(self,3)),1);
+    return state&&state[8]==3?(int)rd64((uint64_t)state):-1;
+}
+
+void lab_view(uint64_t globals) {
+    extern uint64_t renderer_present_count(void);
+    if (renderer_present_count()<650) return;
+    extern _Atomic int native_mode;
+    if (!native_mode) {
+        extern void native_init(void);
+        native_init();
+        native_mode=1;
+    }
+    int status = 0;
+    for (int i = 0; i < 8; i++) {
+        uint64_t v = rt_sv_view(globals, "CA5A5606298DDCB29", i);
+        if (!v) break;
+        status = 1;
+        uint64_t ui = lua_table(lua_at(v, 12));
+        if (!lua_true(lua_at(ui, 5))) continue;
+        status = lua_true(lua_at(ui, 13)) && !lua_true(lua_at(lua_table(lua_at(v,13)), MUST_CATCH)) ? 3 : 2;
+        break;
+    }
+    extern _Atomic int native_overlay;
+    native_overlay=status==3&&lua_table(lua_at(rt_sv_view(globals,"CF1BC0419D30C42CE",0),14));
+    if (status != last_lab_view) {
+        LOG("[walk] frame %llu view %d\n", (unsigned long long)renderer_present_count(),status);
+        last_lab_view = status;
+        extern void native_toggle(int);
+        native_toggle(status==3);
+    }
+}

@@ -994,9 +994,18 @@ static void fill_state(Cpu *c) {
         uint64_t l = (b >> BTN_LEFT) & 1, r = (b >> BTN_RIGHT) & 1;
         b = (b & ~((1ull << BTN_LEFT) | (1ull << BTN_RIGHT))) | (l << BTN_RIGHT) | (r << BTN_LEFT);
     }
+    extern _Atomic int native_picker,native_overlay,native_pause,native_battle,native_x,native_y,native_close;
+    bool native_walk=!id&&native_battle;
+    if(!id)native_pause=menu;
+    if(native_walk&&!menu&&!native_overlay&&!native_picker){
+        native_x=lx;native_y=ly;native_close=(b>>BTN_ZL)&1;
+        b&=~(1ull<<BTN_ZL);
+        lx=ly=0;b&=~(15ull<<16);
+    }
+    else if(native_walk){native_x=lx;native_y=ly;native_close=0;}
     // d-pad / arrow keys walk (setting) while the stick is at rest. "At rest" has a dead zone: a controller's stick
     // never reads exactly 0 (a DualSense rests at a few hundred), which used to turn the d-pad off altogether.
-    if (!menu && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
+    if (!native_walk && !menu && g_settings.dpad_move && (int64_t)lx * lx + (int64_t)ly * ly < 8000ll * 8000) {
         uint64_t d = key_buttons | pad_buttons | script_buttons;
         int dx = (int)((d >> BTN_RIGHT) & 1) - (int)((d >> BTN_LEFT) & 1);
         if (mirrored) dx = -dx;

@@ -248,7 +248,9 @@ void rt_sv_lua_call(uint64_t L) {
     static uint32_t looked;  // (the scripts may run in even frames only: never a remainder of one parity here)
     bool wait = (uint32_t)g_game_frame - looked >= 32;
     if (wait) looked = (uint32_t)g_game_frame;  // (sv_event_wait.c)
-    if (!prologue && !nuzlocke && !mark && !wait) return;
+    static int lab = -1;
+    if (lab < 0) { const char *mode = getenv("SCARLET_WALK"); lab = mode && !strcmp(mode, "2"); }
+    if (!prologue && !nuzlocke && !mark && !wait && !lab) return;
     const uint8_t *reg = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(L + 0x18) + 0x40);  // (as below)
     if ((reg[8] & 0x0f) != 5) return;
     uint64_t r = *(const uint64_t *)reg;
@@ -257,6 +259,10 @@ void rt_sv_lua_call(uint64_t L) {
     if ((gl[8] & 0x0f) != 5) return;
     extern void rt_sv_prologue_script(uint64_t L, uint64_t globals), rt_sv_nuzlocke_script(uint64_t globals);
     if (prologue) rt_sv_prologue_script(L, *(const uint64_t *)gl);
+    if (lab) {
+        extern void lab_view(uint64_t);
+        lab_view(*(const uint64_t *)gl);
+    }
     if (nuzlocke) rt_sv_nuzlocke_script(*(const uint64_t *)gl);
     extern void rt_sv_nuzlocke_mark_script(uint64_t globals);
     if (mark) rt_sv_nuzlocke_mark_script(*(const uint64_t *)gl);
