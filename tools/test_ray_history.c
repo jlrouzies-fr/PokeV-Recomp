@@ -20,7 +20,7 @@ enum { FRAMES = 2048, TABLE = 128, BYTES = 256 * 1024 };
 typedef struct {
     VkDeviceAddress mesh, index, history;
     uint32_t first, capacity;
-    float eye[4], inverse[16];
+    float eye[4], relativeVP[16];
 } Params;
 
 int main(int argc, char **argv) {
@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
     Params pc = {
         .mesh = start, .index = start + 128 * 1024, .history = start + 160 * 1024, .first = 1, .capacity = FRAMES};
     for (int i = 0; i < 4; i++)
-        pc.inverse[i * 5] = 1;
+        pc.relativeVP[i * 5] = 1;
     uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
     // No cascade submissions, even the shadow camera culled this caster.
     float pos[12] = {2, 0, 0, 0, 3, 0, 0, 0, 2, .5f, 0, 0};
@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
-    for (int test = 0; test < (collision ? 1 : 3); test++) {
+    for (int test = 0; test < (collision ? 1 : 4); test++) {
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
             // Make all inserting threads compete for the same reusable hole.
@@ -165,9 +165,13 @@ int main(int argc, char **argv) {
             index[4] = 128;
             index[5] = 2;
         }
-        if (test == 1)
-            pc.inverse[0] = 10; // triangle returns to the view
-        if (test == 2) {
+        if (test == 1) {
+            pc.relativeVP[0] = .1f;
+            pc.relativeVP[14] = 2; // inside XY, clipped by the near plane
+        }
+        if (test == 2)
+            pc.relativeVP[14] = 0; // triangle returns to the view
+        if (test == 3) {
             index[0] = 42;
             index[1] = 1;
             pc.eye[0] = 200;
@@ -207,6 +211,8 @@ int main(int argc, char **argv) {
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
                     assert(mesh[16 + i * 12 + j] == (j == 3 ? 0x90778899u : mesh[16 + j]));
+        } else if (test == 1) {
+            assert(mesh[13] == 1 && index[0] == 42);
         } else
             assert(mesh[13] == 0 && index[0] == UINT32_MAX);
     }

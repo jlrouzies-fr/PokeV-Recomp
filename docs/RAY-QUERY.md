@@ -199,6 +199,9 @@ color for later offscreen bounce hits. The albedo counters give the number
 of refreshed samples and the number reused by retained triangles. A renderer reset or skipped build clears stale entries.
 Frames without cascade draws can still reuse the cached scenery. The table is finite.
 Index misses and retained counts are logged alongside capture statistics.
+A CPU projection relative to the camera checks all three clip axes.
+A triangle inside the screen rectangle but outside clip depth can still
+cast a shadow, so the offscreen cache keeps it.
 Wind and LOD changes can leave old silhouettes. The cache cannot supply
 geometry never submitted. A warm-up turn helps populate it.
 
@@ -253,6 +256,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_RELIGHT` | 0 | Replace lit opaque RGB with isolated ray-query sun and diffuse transport |
 | `LARECOMP_WORLD_RELIGHT_FROM` | 0 | First frame using isolated lighting |
 | `LARECOMP_WORLD_RAYLEIGH` | 0 | Vertical optical depth at 550 nm for single scattering in isolated mode (0–1) |
+| `LARECOMP_WORLD_LOCAL` | 1 | Trace active point emitters at diffuse receivers and secondary hits in isolated mode |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
 | `LARECOMP_WORLD_DARK_TEST` | 0 | Zero sun power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
@@ -279,8 +283,11 @@ is separate. Setting the light power to zero also extinguishes the air.
 Native probes, weather mask, additive
 GI gain, post-process skin diffusion and AO are excluded. The renderer
 still runs the native pass and preserves its alpha, background, and later
-forward draws. Painted shading in albedo is not removed. Local lights
-in the replaced buffer and secondary glossy paths are not yet reconstructed.
+forward draws. Painted shading in albedo is not removed. The matched instanced point-light draw supplies up to 1024 positive
+emitters per frame. The transport pass evaluates distance attenuation
+and a finite visibility ray to each in-range source, including secondary
+diffuse hits. A source must be submitted before the deferred pass. This
+does not reconstruct secondary glossy paths or arbitrary emissive meshes.
 For a source-off control, capture a nonzero sun dump frame with relighting
 and dark test enabled, then run `tools/test_ray_world.py --log LOG --dark`.
 This checks the raw bounce visualization independently of the final HUD.

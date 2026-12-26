@@ -7358,6 +7358,36 @@ static VkImageView sun_mask;
 static float world_sky_mix;
 static bool world_relight;
 static VkImageView world_air;
+static struct {
+    uint64_t frame;
+    unsigned count;
+    float lights[1024][8];
+} world_emitters;
+
+// The matched instanced point volumes store world matrices in CB13
+// and linear source colors plus attenuation distances in CB14.
+static void remember_emitters(Range matrices, Range colors, unsigned base, unsigned count) {
+    uint64_t frame=vk_frame_counter()+1;
+    if (frame!=world_emitters.frame) {
+        world_emitters.frame=frame;
+        world_emitters.count=0;
+    }
+    if (!matrices.addr || !colors.addr || base>=1024) return;
+    for (unsigned j=0;j<count && j<1024-base && world_emitters.count<1024;j++) {
+        unsigned i=base+j;
+        if (matrices.size<(i+1)*64 || colors.size<(i+1)*16) break;
+        const float *m=(const float *)(uintptr_t)matrices.addr+i*16;
+        const float *l=(const float *)(uintptr_t)colors.addr+i*4;
+        float range=sqrtf(m[0]*m[0]+m[1]*m[1]+m[2]*m[2])*.9510565f;
+        if (!(range>.01f && range<10000.f && l[0]>=0 && l[1]>=0 && l[2]>=0 && l[3]>=0 &&
+              l[0]+l[1]+l[2]>0 && isfinite(l[0]+l[1]+l[2]+l[3]) &&
+              isfinite(m[12]+m[13]+m[14]))) continue;
+        float *out=world_emitters.lights[world_emitters.count++];
+        memcpy(out,m+12,3*sizeof(float));
+        out[3]=range;
+        memcpy(out+4,l,4*sizeof(float));
+    }
+}
 static _Thread_local uint64_t point_scene[2];
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
@@ -9651,6 +9681,8 @@ static void draw_(CmdRec *r, bool indexed) {
         material_frame = value && *value ? strtoll(value, NULL, 10) : 0;
         if (material_frame < 0) material_frame = 0;
     }
+    if (pr->world_point && !sw_cb && !raster_discard && nruns)
+        remember_emitters(st.ubuf[0][10],st.ubuf[0][11],base_inst,inst);
     if (material_frame && !raster_discard && nruns && st.program &&
         vk_frame_counter() + 1 == (uint64_t)material_frame) {
         if (vk_ray_world && st.rt.ncolor >= 4)
@@ -10664,7 +10696,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[30];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[31];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -10679,6 +10711,7 @@ static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
                                 .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+        if (i==30) ci.usage|=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
         d->format = f; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
@@ -12132,7 +12165,22 @@ static void ssgi_apply(TexBackend *tb) {
     VkImageView in[2] = {gtao.depth, lit};
     if (vk_ray_world && sun_mask && sss_normals) {
 
-        VkImageView src[6] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air};
+        VkImageView src[7] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air,atmosphere.params};
+        unsigned nlights=world_relight && !gtao_env("LARECOMP_WORLD_DARK_TEST",0) &&
+            gtao_env("LARECOMP_WORLD_LOCAL",1) && world_emitters.frame==vk_frame_counter()+1 ? world_emitters.count : 0;
+        if (nlights) {
+            TexBackend *lights=post_image_f(30,2,1024,VK_FORMAT_R32G32B32A32_SFLOAT);
+            VkSpan data=vk_transient_copy(world_emitters.lights,nlights*8*sizeof(float),16);
+            VkBufferImageCopy copy={.bufferOffset=data.off,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+                                    .imageExtent={2,nlights,1}};
+            vk_full_barrier(cb);
+            rec_CmdCopyBufferToImage(cb,data.buf,lights->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+            src[6]=post_view(lights);
+        }
+        if (world_relight && vk_frame_counter()%120==0)
+            LOG("[world] transport frame %llu sun %.6f %.6f %.6f power %.4f %.4f %.4f emitters %u\n",
+                (unsigned long long)vk_frame_counter(),world_pc[20],world_pc[21],world_pc[22],
+                world_pc[24],world_pc[25],world_pc[26],nlights);
         int saved = post_nearest_count;
         post_nearest_count = 2;
         if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) vk_ray_remember_color(gtao.depth,ssgi.albedo,pc);
@@ -12141,7 +12189,10 @@ static void ssgi_apply(TexBackend *tb) {
         float strength = world_pc[27];
         world_pc[27] = temporal ? (float)((frame * 2654435761u) & 0xffffu) / 65536.f : 0;
         post_pc_big = world_pc;
-        post_pass(cb, "bounce.frag", src, 6, raw, NULL, false);
+        float paths=world_pc[29];
+        world_pc[29]=32.f*nlights+floorf(fminf(24.f,fmaxf(1.f,paths)));
+        post_pass(cb, "bounce.frag", src, 7, raw, NULL, false);
+        world_pc[29]=paths;
         post_pc_big = pc;
         // Reuse the same surface sample at every filtering stage. It records
         // the depth, octahedral normal and diffuse brightness at the ray origin.

@@ -497,7 +497,7 @@ static const char history_source[] =
     "layout(push_constant) uniform Params {\n"
     "    uvec2 mesh,indexTable,history;\n"
     "    uint first,capacity;\n"
-    "    vec4 eye;mat4 invVP;\n"
+    "    vec4 eye;mat4 relativeVP;\n"
     "} pc;\n"
     "void main(){\n"
     "    uint slot=gl_GlobalInvocationID.x;\n"
@@ -519,11 +519,11 @@ static const char history_source[] =
     "        table.v[slot]=uvec4(entry.x,0,0,entry.w);\n"
     "    }else{\n"
     "        table.v[slot].z=min(entry.z+1u,16u);\n"
-    "        mat4 vp=inverse(pc.invVP);\n"
+    "        mat4 vp=pc.relativeVP;\n"
     "        bool inside=true;\n"
     "        for(uint i=0;i<3;i++){\n"
-    "            vec4 h=vp*vec4(uintBitsToFloat(cache.v[from+i].xyz),1.);\n"
-    "            inside=inside&&all(lessThan(abs(h.xy),vec2(.995*h.w)));\n"
+    "            vec4 h=vp*vec4(uintBitsToFloat(cache.v[from+i].xyz)-pc.eye.xyz,1.);\n"
+    "            inside=inside&&h.z>=0.&&h.z<=h.w&&all(lessThan(abs(h.xy),vec2(.995*h.w)));\n"
     "        }\n"
     "        if(inside){\n"
     "            if(entry.z>15u)table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
@@ -634,10 +634,14 @@ static void history_resolve(VkCommandBuffer cmd) {
     struct {
         VkDeviceAddress mesh,index,history;
         uint32_t first,capacity;
-        float eye[4],inverse[16];
+        float eye[4],relativeVP[16];
     } pc = {capture.addr,live.index.addr,live.history.addr,WORLD_MAX+WATER_MAX,HISTORY_MAX,{0},{0}};
     memcpy(pc.eye, live.eye, sizeof pc.eye);
-    memcpy(pc.inverse,live.inverse,sizeof pc.inverse);
+    // A single well-conditioned projection for all stale casters. On a
+    // singular view, keep nearby geometry rather than evicting it.
+    float to_world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, pc.eye[0],pc.eye[1],pc.eye[2],1};
+    if (!ray_clip_transform(pc.relativeVP,live.inverse,to_world))
+        memset(pc.relativeVP,0,sizeof pc.relativeVP);
     vk_full_barrier(cmd);
     rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.resolve);
     rec_CmdPushConstants(cmd,live.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof pc,&pc);
