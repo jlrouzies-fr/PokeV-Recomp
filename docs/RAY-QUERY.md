@@ -242,10 +242,18 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_BOUNCES` | 2 | Secondary surfaces per path, 1–3 |
 | `LARECOMP_WORLD_GI` | 0.7 | Indirect diffuse contribution |
 | `LARECOMP_WORLD_OCCLUSION` | 0.74 | Proximity occlusion strength |
+| `LARECOMP_WORLD_BALANCE` | 0 | With a sun dump, write the lighting contributions to `build/balance.png` |
 | `LARECOMP_WORLD_DEBUG` | 0 | 1 shows indirect light, 2 shows visibility from occlusion |
 
 For outdoor validation enable Vulkan validation, set `LARECOMP_SUN_FROM`
 to a frame after loading and `LARECOMP_SUN_DUMP` to a later frame.
+
+The optional balance image stores linear fractions as UNORM8. Blue marks
+geometry. Red is the diffuse bounce share of the composite luminance, and
+green is the fraction of existing light removed by occlusion. For red below
+one, the relative luminance change from the GI pass is approximately
+`(red - green) / (1 - red)`. This measures the deferred buffer before tone
+mapping and excludes the change from replacing the sun mask.
 Capture gameplay before and after the switch. The renderer writes
 `build/sun.png` (white is visible) and `build/bounce.png` (filtered
 irradiance, mapped to SDR). Leave at least two 30-frame sampling intervals

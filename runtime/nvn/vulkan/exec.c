@@ -8215,7 +8215,7 @@ static void draw_(CmdRec *r, bool indexed);
 static float world_pc[32];
 
 
-static TexBackend *sun_dump, *bounce_dump, *live_dump;
+static TexBackend *sun_dump, *bounce_dump, *live_dump, *balance_dump;
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i);
 static struct {
     uint64_t frame;
@@ -10648,7 +10648,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[28];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[29];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11860,6 +11860,10 @@ void vk_save_skin_pair(uint64_t frame) {
         renderer_save_texture_tex(live_dump, "build/current.png");
         live_dump=NULL;
     }
+    if (balance_dump) {
+        renderer_save_texture_tex(balance_dump, "build/balance.png");
+        balance_dump = NULL;
+    }
     if (bounce_dump) {
         renderer_save_texture_tex(bounce_dump, "build/bounce.png");
         bounce_dump = NULL;
@@ -12119,12 +12123,20 @@ static void ssgi_apply(TexBackend *tb) {
         pc[26]=tb->width;
         pc[27]=tb->height;
         pc[30]=gtao_env("LARECOMP_WORLD_DEBUG",0);
-        VkImageView a[5] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta)};
+        VkImageView a[6] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),lit};
         if (sun_dump && vk_ray_world) {
             bounce_dump=post_image(21,hw,hh);
             post_pass(cb,"bounce_view.frag",a,1,bounce_dump,NULL,false);
         }
-        post_pass_ex(cb, "world_apply.frag", a, 5, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        if (sun_dump && gtao_env("LARECOMP_WORLD_BALANCE",0)) {
+            float debug=pc[30];
+            pc[30]=-1.f;
+            balance_dump=post_image(28,tb->width,tb->height);
+            post_pass(cb,"world_apply.frag",a,6,balance_dump,NULL,false);
+            pc[30]=debug;
+        }
+        a[5]=a[0]; // never bind the live render target as its own input
+        post_pass_ex(cb, "world_apply.frag", a, 6, tb, NULL, false, NULL, pc[30] ? 0 : 7);
         post_pc_big=NULL;
         post_nearest_count = saved;
         static int logged;

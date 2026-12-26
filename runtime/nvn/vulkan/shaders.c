@@ -590,6 +590,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(binding=2) uniform sampler2D albedo;\n"
             "layout(binding=3) uniform sampler2D normals;\n"
             "layout(binding=4) uniform sampler2D surface;\n"
+            "layout(binding=5) uniform sampler2D directLight;\n"
             "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 prm;vec4 dims;vec4 opts;} pc;\n"
             "layout(location=0) out vec4 color;\n"
             "vec3 normalOf(vec2 e){\n"
@@ -630,6 +631,12 @@ static const char *builtin_src(const char *name, int *stage) {
             "    vec4 gi=sum/max(weight,.035);\n"
             "    float ao=clamp(1.-gi.a*pc.prm.z,.1,1.);\n"
             "    vec3 bounce=rho*gi.rgb*pc.prm.y;\n"
+            "    if(pc.opts.z<0.){\n"
+            "        vec3 Y=vec3(.2126,.7152,.0722);\n"
+            "        float base=max(0.,dot(texelFetch(directLight,ivec2(gl_FragCoord.xy),0).rgb,Y));\n"
+            "        float add=max(0.,dot(bounce,Y));\n"
+            "        color=vec4(add/max(base*ao+add,1e-6),1.-ao,1.,1.);return;\n"
+            "    }\n"
             "    color=pc.opts.z==1.?vec4(gi.rgb,1.):pc.opts.z==2.?vec4(vec3(ao),1.):vec4(bounce,ao);\n"
             "}\n";
     }
