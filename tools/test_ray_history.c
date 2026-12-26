@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 4; i++)
         pc.inverse[i * 5] = 1;
     uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
-    mesh[5] = 1; // active cascade
+    // No cascade submissions, even the shadow camera culled this caster.
     float pos[12] = {2, 0, 0, 0, 3, 0, 0, 0, 2, .5f, 0, 0};
     memcpy(mesh + 16, pos, sizeof pos);
     mesh[19] = 0x90102030;

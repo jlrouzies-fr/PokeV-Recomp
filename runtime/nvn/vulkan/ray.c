@@ -510,7 +510,7 @@ static const char history_source[] =
     "    uint from=fresh?3u*(entry.y-1u):3u*slot;\n"
     "    vec3 anchor=uintBitsToFloat(fresh?mesh.v[from].xyz:cache.v[from].xyz);\n"
     "    // Retain offscreen scenery while the camera remains in the neighborhood.\n"
-    "    if(mesh.stats[3]==0u||distance(anchor,pc.eye.xyz)>72.){\n"
+    "    if(distance(anchor,pc.eye.xyz)>72.){\n"
     "        table.v[slot]=uvec4(0);\n"
     "        return;\n"
     "    }\n"

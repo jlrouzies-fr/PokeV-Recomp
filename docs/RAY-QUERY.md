@@ -196,8 +196,8 @@ This avoids overlaying an older LOD or wind pose on a live surface.
 After the primary pass, a compute shader projects the center of each fresh
 cached triangle. When the measured depth matches it stores linear diffuse
 color for later offscreen bounce hits. The albedo counters give the number
-of refreshed samples and the number reused by retained triangles. A reset, missing build
-or scene without cascade draws clears stale entries. The table is finite.
+of refreshed samples and the number reused by retained triangles. A renderer reset or skipped build clears stale entries.
+Frames without cascade draws can still reuse the cached scenery. The table is finite.
 Index misses and retained counts are logged alongside capture statistics.
 Wind and LOD changes can leave old silhouettes. The cache cannot supply
 geometry never submitted. A warm-up turn helps populate it.
