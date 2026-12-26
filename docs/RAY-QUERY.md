@@ -214,7 +214,12 @@ A diffuse path that escapes after a surface hit samples an approximate sky
 gradient, scaled by sun power. The last bounce also checks sky visibility.
 The renderer keeps the original material BRDF
 and environment probes. Distance-weighted occlusion comes from first hits.
-A two-scale depth and normal filter precedes temporal reprojection.
+The spatial filter and full-resolution reconstruction share the temporal
+pass's surface metadata, including octahedral normals, depth and diffuse
+brightness. Reconstruction uses the actual sample position (full-size
+texel 2q + 1) and attenuates mismatches at geometry and material edges.
+Samples without a matching neighbor fade to neutral occlusion and zero
+extra light. A two-scale spatial filter precedes temporal reprojection.
 Each frame rotates the path sequence. A double-precision solve maps this
 frame's clip coordinates directly into the previous clip space, avoiding
 a per-pixel matrix inverse and a round trip through large world coordinates.

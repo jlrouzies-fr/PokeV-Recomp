@@ -12076,14 +12076,18 @@ static void ssgi_apply(TexBackend *tb) {
         post_pc_big = world_pc;
         post_pass(cb, "bounce.frag", src, 5, raw, NULL, false);
         post_pc_big = pc;
-        // A short two-scale bilateral filter keeps bounce and occlusion
-        // on the same side of both depth and normal discontinuities.
-        VkImageView f[3] = {post_view(raw),gtao.depth,sss_normals};
+        // Reuse the same surface sample at every filtering stage. It records
+        // the depth, octahedral normal and diffuse brightness at the ray origin.
+        int k=frame&1;
+        VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
+        TexBackend *meta=post_image_f(22+k,hw,hh,fmt);
+        post_pass(cb,"world_surface.frag",src,3,meta,NULL,false);
+        VkImageView f[2] = {post_view(raw),post_view(meta)};
         pc[20]=1;
-        post_pass(cb, "world_filter.frag", f, 3, filt, NULL, false);
+        post_pass(cb, "world_filter.frag", f, 2, filt, NULL, false);
         pc[20]=2;
         f[0]=post_view(filt);
-        post_pass(cb, "world_filter.frag", f, 3, raw, NULL, false);
+        post_pass(cb, "world_filter.frag", f, 2, raw, NULL, false);
         world_pc[27]=strength;
         if (temporal) {
             // Previous-frame samples are only trusted on matching surfaces.
@@ -12098,11 +12102,7 @@ static void ssgi_apply(TexBackend *tb) {
             reprojection[16]=(float)w;
             reprojection[17]=(float)h;
             reprojection[18]=valid ? 1.f : 0.f;
-            int k=frame&1;
-            VkFormat fmt=VK_FORMAT_R16G16B16A16_SFLOAT;
-            TexBackend *meta=post_image_f(22+k,hw,hh,fmt);
             TexBackend *out=post_image_f(24+k,hw,hh,fmt);
-            post_pass(cb,"world_surface.frag",src,3,meta,NULL,false);
             post_pc_big=reprojection;
             VkImageView history[4]={post_view(raw),post_view(meta),
                 valid ? post_view(post_image_f(25-k,hw,hh,fmt)) : post_view(raw),
@@ -12119,12 +12119,12 @@ static void ssgi_apply(TexBackend *tb) {
         pc[26]=tb->width;
         pc[27]=tb->height;
         pc[30]=gtao_env("LARECOMP_WORLD_DEBUG",0);
-        VkImageView a[3] = {post_view(raw),gtao.depth,ssgi.albedo};
+        VkImageView a[5] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta)};
         if (sun_dump && vk_ray_world) {
             bounce_dump=post_image(21,hw,hh);
             post_pass(cb,"bounce_view.frag",a,1,bounce_dump,NULL,false);
         }
-        post_pass_ex(cb, "world_apply.frag", a, 3, tb, NULL, false, NULL, pc[30] ? 0 : 7);
+        post_pass_ex(cb, "world_apply.frag", a, 5, tb, NULL, false, NULL, pc[30] ? 0 : 7);
         post_pc_big=NULL;
         post_nearest_count = saved;
         static int logged;
