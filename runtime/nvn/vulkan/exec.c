@@ -8320,7 +8320,7 @@ static void prep_check(const PipeKey *k, uint64_t vh, uint64_t fh, const ShaderR
 static void draw_(CmdRec *r, bool indexed);
 static float world_pc[32], water_path_pc[32];
 static uint64_t water_path_frame;
-static TexBackend *water_pair[2];
+static TexBackend *water_pair[3];
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
            ENV("LARECOMP_WORLD_RELIGHT") && atoi(ENV("LARECOMP_WORLD_RELIGHT"));
@@ -10777,7 +10777,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[46];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[47];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11903,12 +11903,10 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
         }
         if (world_relight && !room_active && water_path_enabled()) {
             memcpy(water_path_pc,world_pc,sizeof water_path_pc);
-            water_path_pc[27]=tau;
-            // Signed time carries the emission flag. Match the existing water clock.
-            float seconds=1.f+(float)(frame%2592000u)/60.f;
+            // Low bits of dims.w select air, gravity waves and emissive hits.
             bool emit=gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
-            water_path_pc[29]=emit ? seconds : -seconds;
-            if (!gtao_env("LARECOMP_WORLD_WAVES",1)) water_path_pc[27]=-1.f-tau;
+            water_path_pc[27]=(tau>0.f?1:0) + (gtao_env("LARECOMP_WORLD_WAVES",1)?2:0) + (emit?4:0);
+            water_path_pc[29]=(float)(frame%2592000u)/60.f;
             water_path_pc[28]=pc[28];
             water_path_frame=vk_frame_counter()+1;
         }
@@ -12121,7 +12119,8 @@ void vk_save_skin_pair(uint64_t frame) {
     if (water_pair[0] && water_pair[1]) {
         renderer_save_texture_tex(water_pair[0],"build/water_before.png");
         renderer_save_texture_tex(water_pair[1],"build/water_after.png");
-        water_pair[0]=water_pair[1]=NULL;
+        if (water_pair[2]) renderer_save_texture_tex(water_pair[2],"build/dome_after.png");
+        water_pair[0]=water_pair[1]=water_pair[2]=NULL;
     }
     if (world_pair[0] && world_pair[1]) {
         renderer_save_texture_tex(world_pair[0],"build/pair_native.png");
@@ -12928,6 +12927,15 @@ static void water_apply_pending(void) {
         if (pair) {
             water_pair[1]=post_image(45,tb->width,tb->height);
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[1],NULL,false);
+        }
+        if (gtao_env("LARECOMP_WORLD_DOME",0)) {
+            VkImageView sky[]={dnow,world_air};
+            post_pass_ex(vk_cmd(),"world_dome.frag",sky,2,tb,NULL,false,NULL,5);
+            if (pair) {
+                water_pair[2]=post_image(46,tb->width,tb->height);
+                post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[2],NULL,false);
+                LOG("[world] traced background %ux%u\n",tb->width,tb->height);
+            }
         }
         post_pc_big=saved;
         post_nearest_count=nearest;

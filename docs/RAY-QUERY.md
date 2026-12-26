@@ -349,6 +349,15 @@ scene. Run `tools/test_ray_world.py --log PATH --water visible` or
 `--water absent` for a control facing inland. With `--dark` the test
 also requires black at every changed pixel.
 
+With the traced water pass active, `LARECOMP_WORLD_DOME=1` draws a
+clear sky at zero depth using the same atmosphere as GI and water.
+The disc radiance is directional irradiance divided by the projected
+solid angle. This replaces native clouds and stars wherever the pass
+runs. It depends on a recognized outdoor water submission even if the
+water itself is outside the viewport. It can cover effects with no
+depth writes. `dome_after.png` is saved as a third diagnostic view with
+the water pair. The capture test checks for overlap with changed water.
+
 ### Emission and local lights
 
 `LARECOMP_WORLD_EMISSION=1` (default) carries the masked auxiliary

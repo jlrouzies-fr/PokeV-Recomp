@@ -362,6 +362,28 @@ static const char *builtin_src(const char *name, int *stage) {
             "    color.rgb=pc.dims.rgb*rho*through*(min(back,incident)*reached*pc.dims.w/3.14159265);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_dome.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D surface;\n"
+            "layout(binding=1) uniform sampler2D scattered;\n"
+            "layout(push_constant) uniform Params {mat4 invVP;vec4 eye;vec4 sun;vec4 dims;vec4 opts;} pc;\n"
+            "layout(location=0) out vec4 color;\n"
+            WORLD_SKY_GLSL
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    if(texelFetch(surface,p,0).r>0.)discard;\n"
+            "    vec2 uv=gl_FragCoord.xy/vec2(textureSize(surface,0));\n"
+            "    vec4 h=pc.invVP*vec4((uv*2.-1.)*vec2(1,-1),0.,1.);\n"
+            "    vec3 D=normalize(h.xyz-h.w*pc.eye.xyz);\n"
+            "    vec3 L=normalize(pc.sun.xyz);\n"
+            "    float r=pc.opts.x;\n"
+            "    vec3 radiance=(int(pc.dims.w)&1)==0?vec3(0):airLight(D,L);\n"
+            "    if(D.y>0.&&dot(D,L)>1.-.5*r*r)radiance+=pc.dims.rgb/(3.14159265*r*r);\n"
+            "    color=vec4(radiance,1.);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_water.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -397,15 +419,15 @@ static const char *builtin_src(const char *name, int *stage) {
             "    return .5*(rs*rs+rp*rp);\n"
             "}\n"
             "vec3 sky(vec3 D,vec3 L){\n"
-            "    if(pc.dims.w==0.||pc.dims.w==-1.||D.y<=0.)return vec3(0);\n"
+            "    if((int(pc.dims.w)&1)==0||D.y<=0.)return vec3(0);\n"
             "    return airLight(D,L);\n"
             "}\n"
             "// Differentiate a band of gravity waves in world metres. Attenuate\n"
             "// frequencies above the projected Nyquist limit before evaluating rays.\n"
             "vec3 waterNormal(vec2 P,vec2 dx,vec2 dy,vec3 V){\n"
             "    vec3 up=vec3(0,1,0);\n"
-            "    if(pc.dims.w<0.)return up;\n"
-            "    float time=abs(pc.opts.y)-1.;\n"
+            "    if((int(pc.dims.w)&2)==0)return up;\n"
+            "    float time=pc.opts.y;\n"
             "    vec2 slope=vec2(0),dir=vec2(.8,.6);\n"
             "    float k=.62;\n"
             "    for(int j=0;j<12;j++){\n"
@@ -437,7 +459,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "    float nl=max(0.,dot(N,L));\n"
             "    vec3 result=vec3(0);\n"
             "    if(nl>0.)result=unpackUnorm4x8(mesh.v[i].w).rgb*pc.dims.rgb*(nl*sunlit(point,L)/pi);\n"
-            "    if(pc.opts.y>0.&&(mesh.v[i].w>>24)==254u){\n"
+            "    if((int(pc.dims.w)&4)!=0&&(mesh.v[i].w>>24)==254u){\n"
             "        uint g=mesh.v[i+1].w;\n"
             "        result+=vec3(g&63u,(g>>6)&63u,(g>>12)&63u)*(exp2(float(g>>18)-32.)/63.);\n"
             "    }\n"

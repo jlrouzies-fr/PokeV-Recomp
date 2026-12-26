@@ -32,7 +32,7 @@ src = src.replace("            WORLD_QUERY", query)
 sky = (root / "runtime/nvn/vulkan/world_sky_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_SKY_GLSL", sky)
 with tempfile.TemporaryDirectory() as folder:
-    for name in ("world", "world_water", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_emission"):
+    for name in ("world", "world_water", "world_dome", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_emission"):
         path = Path(folder) / (name + ".frag")
         body = src.split('if (!strcmp(name, "' + path.name + '")) {', 1)[1].split("\n    }", 1)[0]
         shader = "".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', body, re.M))
@@ -225,6 +225,17 @@ if args.log:
                 assert not Image.composite(
                     after, Image.new("RGB", after.size), changed).getbbox(), "Residual water light"
             print("Water pixels changed", pixels)
+            if "[world] traced background" in log:
+                assert "saved build/dome_after.png" in log
+                with Image.open(folder / "dome_after.png") as sky:
+                    assert sky.size == after.size
+                    final = sky.convert("RGB")
+                    r, g, b = ImageChops.difference(after, final).split()
+                    sky_mask = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x else 0)
+                    assert not ImageChops.multiply(changed, sky_mask).getbbox(), "Sky overwrote water"
+                    if args.dark:
+                        assert not Image.composite(final, Image.new("RGB", final.size), sky_mask).getbbox()
+                    print("Sky pixels changed", sky_mask.histogram()[255])
     if args.history:
         rows = re.findall(r"retained (\d+)/(\d+) index-misses (\d+)", log)
         assert any(int(n) > 0 for n, cap, misses in rows), "No offscreen geometry retained"
