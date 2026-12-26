@@ -27,7 +27,8 @@ int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
     bool glow = argc == 3 && !strcmp(argv[2], "emission");
-    bool collision = argc == 3 && !gloss && !glow;
+    bool finish = argc == 3 && !strcmp(argv[2], "finish");
+    bool collision = argc == 3 && !gloss && !glow && !finish;
     bool history = !collision && !gloss;
     bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
@@ -112,10 +113,11 @@ int main(int argc, char **argv) {
     index[0] = 42;
     index[1] = 1;
     index[3] = 0xff778899;
-    if (glow) {
+    if (glow || finish) {
         mesh[19] = 0xff102030;
         mesh[23] = mesh[27] = UINT32_MAX;
-        index[2] = 0x80abc000;
+        if (glow) index[2] = 0x80abc000;
+        if (finish) index[3] = 0x72778899;
     }
     FILE *f = fopen(argv[1], "rb");
     assert(f);
@@ -232,10 +234,15 @@ int main(int argc, char **argv) {
             assert(mesh[13] == FRAMES && index[TABLE * 4 + 1] == FRAMES);
             if (glow) {
                 assert(index[TABLE * 4 + 3] == FRAMES + 1);
-                assert(mesh[19] == 0xfe102030 && mesh[23] == 0x80abc0);
+                assert(mesh[19] == 0xfe102030 && mesh[23] == 0x80abc0 && mesh[27] == 255u);
                 assert(index[2] == 0x80abc010);
             }
-            uint32_t material = glow ? 0xfe778899u : 0x90778899u;
+            if (finish) {
+                assert(index[TABLE * 4 + 3] == 0);
+                assert(mesh[19] == 0xfe102030 && mesh[23] == 0 && mesh[27] == 0x72);
+                assert(index[2] == 16);
+            }
+            uint32_t material = (glow || finish) ? 0xfe778899u : 0x90778899u;
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
                     assert(mesh[16 + i * 12 + j] == (j == 3 ? material : mesh[16 + j]));
@@ -254,7 +261,9 @@ int main(int argc, char **argv) {
     vkDestroyDevice(dev, NULL);
     vkDestroyInstance(instance, NULL);
     if (glow)
-        puts("GPU emission and albedo preserved through offscreen retention");
+        puts("GPU emission, finish and albedo preserved through offscreen retention");
+    else if (finish)
+        puts("GPU non-emissive material kept opaque through offscreen retention");
     else if (gloss)
         puts("GPU GGX white furnace verified at normal and grazing incidence");
     else if (collision)

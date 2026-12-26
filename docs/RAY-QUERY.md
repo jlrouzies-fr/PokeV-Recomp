@@ -268,6 +268,7 @@ frames. Other rendering paths may still use the base renderer.
 | `LARECOMP_WORLD_TRANSMISSION` | 0 | Strength of the outdoor backlighting approximation for skin and red creature body material, 0 to 1 |
 | `LARECOMP_WORLD_FULL` | 0 | In isolated mode trace at the full depth-buffer size. This quadruples the number of ray origins and increases memory usage |
 | `LARECOMP_WORLD_GGX` | 1 | In isolated mode, evaluate the direct sun with material roughness, metalness and Smith GGX when the verified G-buffer is present |
+| `LARECOMP_WORLD_SECONDARY_GGX` | 0 | Enable GGX at later hits when glossy paths are enabled and material data is available |
 | `LARECOMP_WORLD_GLOSSY` | 1 | Additional glossy paths per ray pixel (0–4) on matched GGX materials. Zero disables glossy paths and local highlights |
 | `LARECOMP_WORLD_DARK_TEST` | 0 | Zero directional, local, emission and atmosphere power in isolated mode for light leak checks |
 | `LARECOMP_WORLD_SKY` | 0 | Fraction of diffuse probe replaced by traced sky, 0 to 1 |
@@ -340,7 +341,17 @@ does not reconstruct arbitrary emissive meshes.
 The first glossy segment samples visible GGX normals in stretched
 view space. Fresnel and the correlated Smith masking ratio weight its
 contribution. The same material responds to finite lights, including
-visibility to the source. Further hits are diffuse. The glossy pass
+visibility to the source. Further hits are diffuse by default.
+With secondary GGX enabled, depth-matched hits use the unlit G-buffer.
+For retained triangles with a fully opaque mask, the high byte of
+the cached color stores 14 roughness levels and four levels each of
+metalness and dielectric specular strength. The published payload
+uses marker 254 even when emission is zero. Cutout masks are preserved.
+The solver evaluates both lobes for direct sources, chooses one lobe
+for continuation, then divides its contribution by the selection
+probability. Window and BRDF sampling use that same lobe. The secondary
+normal is the geometric triangle normal. Unobserved hits without
+material data remain diffuse. The glossy pass
 has separate filtering and history so the diffuse color can still be
 applied at full resolution. In rooms, window area sampling competes
 with the glossy direction using the two solid-angle densities. A sun

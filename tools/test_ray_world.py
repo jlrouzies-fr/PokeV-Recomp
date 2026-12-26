@@ -67,6 +67,7 @@ with tempfile.TemporaryDirectory() as folder:
                                  lib, "-o", str(exe)], check=True)
             subprocess.run([exe, spv], check=True)
             subprocess.run([exe, spv, "emission"], check=True)
+            subprocess.run([exe, spv, "finish"], check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require

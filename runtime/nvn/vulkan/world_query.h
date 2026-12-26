@@ -36,8 +36,8 @@
     "        ivec2 k=clamp(ivec2(b),ivec2(0),ivec2(7));\n"\
     "        if(fract(b.x)+fract(b.y)>1.)k=7-k;\n"\
     "        int j=k.x+8*k.y;\n"\
-    "        bool emissive=(mesh.v[i].w>>24)==254u;\n"\
-    "        if(!emissive&&(mesh.v[i+1+(j>>5)].w&(1u<<(j&31)))==0u)continue;\n"\
+    "        bool payload=(mesh.v[i].w>>24)==254u;\n"\
+    "        if(!payload&&(mesh.v[i+1+(j>>5)].w&(1u<<(j&31)))==0u)continue;\n"\
     "        bool proxy=(mesh.v[i].w>>24)==253u;\n"\
     "#ifdef WORLD_PROXY_DEPTH\n"\
     "        if(proxy&&falseProxy(origin+dir*rayQueryGetIntersectionTEXT(q,false)))continue;\n"\

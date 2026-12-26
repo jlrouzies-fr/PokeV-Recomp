@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <vulkan/vulkan.h>
-void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView emission,const float *inverse);
+void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surface,VkImageView normals,unsigned flags,const float *inverse);
 
 extern bool vk_ray_sun, vk_ray_ao;
 

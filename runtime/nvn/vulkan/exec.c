@@ -12359,8 +12359,12 @@ static void ssgi_apply(TexBackend *tb) {
                 world_pc[24],world_pc[25],world_pc[26],nlights,nrows);
         int saved = post_nearest_count;
         post_nearest_count = 2;
-        if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) vk_ray_remember_color(gtao.depth,ssgi.albedo,
-            emission && gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1) ? src[7] : VK_NULL_HANDLE,pc);
+        bool secondary=glossy && gtao_env("LARECOMP_WORLD_SECONDARY_GGX",0);
+        if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) {
+            unsigned flags=(emission && gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1) ? 1u : 0u) |
+                           (secondary ? 2u : 0u) | (emission ? 4u : 0u);
+            vk_ray_remember_color(gtao.depth,ssgi.albedo,src[7],sss_normals,flags,pc);
+        }
         bool temporal = gtao_env("LARECOMP_WORLD_TEMPORAL",1) != 0;
         uint64_t frame = vk_frame_counter();
         float strength = world_pc[27];
@@ -12371,6 +12375,7 @@ static void ssgi_apply(TexBackend *tb) {
         // Bits 0-4 hold the path count, 5-15 the light table row count.
         if (emission) world_pc[29]+=65536.f;
         if (world_full) world_pc[29]+=1048576.f;
+        if (secondary) world_pc[29]+=2097152.f;
         post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
         TexBackend *reflection=NULL;
         if (glossy) {

@@ -544,11 +544,13 @@ static const char history_source[] =
     "    }\n"
     "    // Only opaque triangles have a spare mask. The cache always keeps\n"
     "    // the original so emission can disappear when a lamp switches off.\n"
-    "    if(glow!=0u && (mesh.v[target].w>>24)==255u &&\n"
+    "    uint finish=entry.w>>24;\n"
+    "    if((glow!=0u || finish>1u) && (mesh.v[target].w>>24)==255u &&\n"
     "       mesh.v[target+1].w==~0u && mesh.v[target+2].w==~0u){\n"
     "        mesh.v[target].w=(mesh.v[target].w&0xffffffu)|0xfe000000u;\n"
     "        mesh.v[target+1].w=glow>>8;\n"
-    "        atomicAdd(table.v[gl_NumWorkGroups.x*128u].w,1u);\n"
+    "        mesh.v[target+2].w=finish;\n"
+    "        if(glow!=0u)atomicAdd(table.v[gl_NumWorkGroups.x*128u].w,1u);\n"
     "    }\n"
     "}\n";
 
@@ -558,10 +560,11 @@ static const char color_source[] =
     "#extension GL_EXT_buffer_reference_uvec2 : require\n"
     "layout(local_size_x=128) in;\n"
     "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
-    "layout(push_constant) uniform Params {uvec2 indexTable,history; mat4 invVP; uint emission;} pc;\n"
+    "layout(push_constant) uniform Params {uvec2 indexTable,history; mat4 invVP; uint flags;} pc;\n"
     "layout(binding=0) uniform sampler2D dep;\n"
     "layout(binding=1) uniform sampler2D albedo;\n"
     "layout(binding=2) uniform sampler2D radiance;\n"
+    "layout(binding=3) uniform sampler2D normals;\n"
     "uint packEmission(vec3 v){\n"
     "    float peak=max(v.x,max(v.y,v.z));\n"
     "    if(!(peak>1e-5 && peak<65504.))return 0u;\n"
@@ -584,10 +587,18 @@ static const char color_source[] =
     "    float z=texelFetch(dep,pixel,0).r;\n"
     "    vec4 h=pc.invVP*vec4(clip.xy/clip.w,z,1.);\n"
     "    if(z<=0.||abs(h.w)<1e-6||distance(h.xyz/h.w,center)>.012+.001*clip.w)return;\n"
-    "    vec3 rho=texelFetch(albedo,pixel,0).rgb;\n"
-    "    table.v[slot].w=packUnorm4x8(vec4(rho,1.));\n"
+    "    vec4 base=texelFetch(albedo,pixel,0);\n"
+    "    uint finish=1u; // 0 empty, 1 color only. Roughness 2..15, metal and specular 0..3.\n"
+    "    if((pc.flags&2u)!=0u){\n"
+    "        vec4 mat=texelFetch(radiance,pixel,0);\n"
+    "        float metal=(pc.flags&4u)!=0u?mat.a:mat.g;\n"
+    "        float spec=texelFetch(normals,pixel,0).a;\n"
+    "        uvec3 code=uvec3(round(clamp(vec3(base.a,metal,spec),0.,1.)*vec3(13.,3.,3.)));\n"
+    "        finish=(2u+code.x)|(code.y<<4)|(code.z<<6);\n"
+    "    }\n"
+    "    table.v[slot].w=packUnorm4x8(vec4(base.rgb,0.))|(finish<<24);\n"
     "    uint glow=0u;\n"
-    "    if(pc.emission!=0u){\n"
+    "    if((pc.flags&1u)!=0u){\n"
     "        glow=packEmission(texelFetch(radiance,pixel,0).rgb);\n"
     "        if(glow!=0u){\n"
     "            // Do not turn an entire facade into a source from one bright pixel.\n"
@@ -603,11 +614,11 @@ static const char color_source[] =
     "}\n";
 
 static bool color_init(VkDevice dev) {
-    VkDescriptorSetLayoutBinding bindings[3];
-    for (int i=0;i<3;i++) bindings[i]=(VkDescriptorSetLayoutBinding){
+    VkDescriptorSetLayoutBinding bindings[4];
+    for (int i=0;i<4;i++) bindings[i]=(VkDescriptorSetLayoutBinding){
         i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
     VkDescriptorSetLayoutCreateInfo di={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount=3,.pBindings=bindings};
+        .bindingCount=4,.pBindings=bindings};
     if (vkCreateDescriptorSetLayout(dev,&di,NULL,&live.colors)!=VK_SUCCESS) return false;
     VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,88};
     VkPipelineLayoutCreateInfo li={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -625,22 +636,22 @@ static bool color_init(VkDevice dev) {
 
 // Read only the G-buffer, before post processing. Store the validated
 // intrinsic color for a future frame, never illuminated screen color.
-void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView emission,const float *inverse) {
+void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView surface,VkImageView normals,unsigned flags,const float *inverse) {
     if (!live.built || !live.retain || !dep || !albedo) return;
     VkCommandBuffer cmd=vk_cmd();
     vk_full_barrier(cmd);
     VkDescriptorSet ds=vk_alloc_set(live.colors);
-    VkWriteDescriptorSet writes[3];
-    VkDescriptorImageInfo views[3];
-    VkImageView sources[]={dep,albedo,emission ? emission : albedo};
-    for (int i=0;i<3;i++) {
+    VkWriteDescriptorSet writes[4];
+    VkDescriptorImageInfo views[4];
+    VkImageView sources[]={dep,albedo,surface,normals};
+    for (int i=0;i<4;i++) {
         views[i]=(VkDescriptorImageInfo){vk_default_sampler(false),sources[i],VK_IMAGE_LAYOUT_GENERAL};
         writes[i]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=ds,.dstBinding=i,
             .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&views[i]};
     }
-    rec_UpdateDescriptorSets(3,writes);
-    struct { VkDeviceAddress index,history;float inv[16];uint32_t emission,pad; }
-        pc={live.index.addr,live.history.addr,{0},emission!=VK_NULL_HANDLE,0};
+    rec_UpdateDescriptorSets(4,writes);
+    struct { VkDeviceAddress index,history;float inv[16];uint32_t flags,pad; }
+        pc={live.index.addr,live.history.addr,{0},flags,0};
     memcpy(pc.inv,inverse,sizeof pc.inv);
     rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color);
     rec_CmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color_layout,0,1,&ds,0,NULL);
