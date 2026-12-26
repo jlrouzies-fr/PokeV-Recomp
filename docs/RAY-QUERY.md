@@ -283,9 +283,22 @@ apply the Rayleigh phase function to this table. It ignores ground
 curvature, aerosols and multiple scattering. The visible sky background
 is separate. Setting the light power to zero also extinguishes the air.
 Native probes, weather mask, additive
-GI gain, post-process skin diffusion and AO are excluded. The renderer
-still runs the native pass and preserves its alpha, background, and later
-forward draws. Painted shading in albedo is not removed. The matched instanced point-light draw supplies up to 1024 positive
+GI gain, post-process skin diffusion and AO are excluded. With `LARECOMP_WORLD_SKIP_NATIVE=1` (default), the two recognized
+14/16-input deferred shaders keep their stencil tests and background
+path, but return black before native lighting on matched depth pixels.
+The traced composite supplies the lighting there. Matched point volumes
+still supply their light data but discard their fragments after activation
+is known from the previous frame. The first frame can still execute them.
+Forward draws, water, sky and shading painted into albedo remain.
+Set the switch to zero to run the original lighting before discarding it.
+
+`LARECOMP_WORLD_EMISSION=1` (default) carries the masked auxiliary
+material emission on recognized outdoor stencil-1 pixels into primary
+radiance and depth-validated on-screen secondary hits. It excludes the
+room's baked target and character materials. Offscreen mesh emission
+is unavailable. The dark test suppresses this source as well.
+
+ The matched instanced point-light draw supplies up to 1024 positive
 emitters per frame. The transport pass evaluates distance attenuation
 and a finite visibility ray to each in-range source, including secondary
 diffuse hits. A source must be submitted before the deferred pass. This

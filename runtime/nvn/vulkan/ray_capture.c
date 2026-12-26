@@ -434,6 +434,7 @@ char *world_point(const char *source) {
         "#define WORLD_SCENE floatBitsToUint(rscale[3].xy)\n"
         WORLD_QUERY
         "void main(){\n"
+        "    if(rscale[4].x>0.)discard;\n"
         "    shellOriginal();\n"
         "    if(all(equal(floatBitsToUint(rscale[3].xy),uvec2(0)))||dot(c0.rgb,c0.rgb)<1e-10)return;\n"
         "    mat4 invVP=mat4(uintBitsToFloat(cb5[12]),uintBitsToFloat(cb5[13]),uintBitsToFloat(cb5[14]),uintBitsToFloat(cb5[15]));\n"
@@ -492,12 +493,22 @@ char *world_diffuse_probe(const char *source, bool inline_sun) {
     const char *end = strchr(begin,';');
     if (!end || end-begin>160 || !strstr(begin,", 0.0f);") || strstr(begin,", 0.0f);")+7!=end) return NULL;
     static const char code[] = " t.rgb *= 1.0-rscale[17].y;";
-    char *result=malloc(strlen(source)+sizeof code);
+    // Keep the stencil rejection and the original background. The later
+    // path pass owns every depth receiver and preserves alpha.
+    static const char bypass[] =
+        "if(rscale[17].z>0. && texelFetch(t2,ivec2(gl_FragCoord.xy),0).r>0.){c0=vec4(0,0,0,1);return;}\n";
+    const char *entry=strstr(source,"{ vec4 t = texelFetch(t1,");
+    char *result=malloc(strlen(source)+sizeof code+sizeof bypass);
     if (!result) return NULL;
     size_t n=(size_t)(end+1-source);
     memcpy(result,source,n);
     memcpy(result+n,code,sizeof code-1);
     strcpy(result+n+sizeof code-1,end+1);
+    if (entry && entry<begin && strstr(source,"uniform sampler2D t2;") && strstr(source,"out vec4 c0;")) {
+        char *pos=result+(entry-source);
+        memmove(pos+sizeof bypass-1,pos,strlen(pos)+1);
+        memcpy(pos,bypass,sizeof bypass-1);
+    }
     return result;
 }
 

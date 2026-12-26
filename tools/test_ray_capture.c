@@ -135,10 +135,13 @@ int main(void) {
     static const char diffuse[] =
         "#version 460\n"
         "layout(set=1,binding=18) uniform Scale {vec4 rscale[65];};\n"
+        "layout(set=1,binding=33) uniform sampler2D t1;\n"
+        "layout(set=1,binding=34) uniform sampler2D t2;\n"
         "layout(set=1,binding=41) uniform samplerCube t9;\n"
         "layout(set=1,binding=42) uniform samplerCube t10;\n"
         "layout(location=0) out vec4 c0;\n"
-        "void main(){vec4 t = textureLod(t9, vec3(0,1,0), 0.0f);\n"
+        "void main(){{ vec4 t = texelFetch(t1,ivec2(0),0); }\n"
+        "vec4 t = textureLod(t9, vec3(0,1,0), 0.0f);\n"
         "c0=t+textureLod(t10, vec3(1,0,0), 1.0f);}\n";
     assert(!world_diffuse_probe(NULL,false) && !world_diffuse_probe(variant,true));
     assert(!world_diffuse_probe(diffuse,true));
@@ -146,6 +149,7 @@ int main(void) {
         "vec4 t = textureLod(t9, n, 0.0f); vec4 t = textureLod(t9, n, 0.0f);",false));
     char *probe=world_diffuse_probe(diffuse,false);
     assert(probe && strstr(probe,"t.rgb *= 1.0-rscale[17].y;"));
+    assert(strstr(probe,"rscale[17].z>0.") && strstr(probe,"texelFetch(t2,"));
     assert(strstr(probe,"c0=t+textureLod(t10, vec3(1,0,0), 1.0f);"));
     char *sources[] = {ray_capture_vertex(vert,4), ray_capture_geometry(4,0), ray_capture_geometry(6,0),
                        ray_capture_geometry(4,3), ray_capture_geometry(4,5),

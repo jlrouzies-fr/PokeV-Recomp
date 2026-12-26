@@ -7362,6 +7362,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; uint32
 // dyn / ndyn: the set's dynamic offsets are appended at dyn[*ndyn] (binding order, as vkCmdBindDescriptorSets takes
 // them); NULL for programs without dynamic buffers (compute).
 static VkImageView sun_mask;
+static bool skip_native_light;
 static float world_sky_mix;
 static bool world_relight;
 static bool room_active;
@@ -7526,11 +7527,14 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 memset(rs+nt+1,0,(17-nt)*sizeof rs[0]);
                 rs[17][0] = pre_ii && sun_mask && pre_ii[p->world_inline ? 8 : 7].imageView == sun_mask;
                 rs[17][1] = rs[17][0] && p->world_probe ? world_sky_mix : 0;
+                rs[17][2]=rs[17][0] && skip_native_light;
                 nt=17;
             }
             if (stage == 1 && p->world_point) {
                 memcpy(rs[3],point_scene,sizeof point_scene);
-                nt=3;
+                memset(rs[4],0,sizeof rs[4]);
+                rs[4][0]=point_scene[0] && skip_native_light;
+                nt=4;
             }
             if (lean && !xfb_rows) bi[n] = ubo_span(rscale_dedupe(sg, (const float (*)[4])rs, nt), 66 * 16);
             else bi[n] = ubo_span(copy_dedupe(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, sizeof rs, 256), sizeof rs);
@@ -9145,6 +9149,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (lighting) {
         sun_mask = VK_NULL_HANDLE;
         world_relight = false;
+        skip_native_light = false;
         gtao_before_lighting(pr);
         if (vk_ray_world && !sun_mask && vk_frame_counter() >= vk_world_from) {
             static int misses;
@@ -10761,7 +10766,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[34];  // 22-25: ping-pong diffuse and depth/normal history
+    static TexBackend img[35];  // 22-25: ping-pong diffuse and depth/normal history
      // 17: signed skin correction, 18/19: optional comparison, 20: sun visibility
     // (11 / 12: pvao_apply's raw and filtered AO, 13 / 14 its normals, 15 / 16 its closed depth, at the character image's size)
     TexBackend *d = &img[i];
@@ -11675,7 +11680,7 @@ static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> over
     int l = env >= 0 ? env : g_settings.ssgi;
     return l < 0 ? 0 : l > 3 ? 3 : l;
 }
-static VkImageView sss_stencil, sss_normals;
+static VkImageView sss_stencil, sss_normals, world_aux, world_stencil;
 static int sss_strength(void) {
     static int value = -1;
     if (value < 0) {
@@ -11939,11 +11944,20 @@ static void gtao_before_lighting(Prog *pr) {
     if (pc[28] <= 0 || pc[29] <= 0) return;
     gtao.depth = dv;
     sss_stencil = VK_NULL_HANDLE;
-    if (sss_strength() && (db->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) {
+    world_stencil=VK_NULL_HANDLE;
+    if ((sss_strength() || (vk_ray_world && pr->world_probe)) && (db->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) {
         static const VkComponentMapping id = {0};
-        sss_stencil = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT);
+        world_stencil = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT);
+        if (sss_strength()) sss_stencil=world_stencil;
     }
     if (ssgi_on() || sss_stencil) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
+        world_aux=VK_NULL_HANDLE;
+        if (vk_ray_world && pr->world_probe && pr->fi->ntex>4 && pr->fi->tex[3].type==TEXTYPE_2D &&
+            !pr->fi->tex[3].stencil) {
+            NvnTexEntry *src=gtao_tex_entry(pr->fi,3);
+            if (src && src->tex && src->tex->width==de->tex->width && src->tex->height==de->tex->height)
+                world_aux=vk_view(src->tex,&src->view,src->has_view,false,TEXTYPE_2D);
+        }
         ssgi.albedo = ssgi.material = VK_NULL_HANDLE;
         for (int i = 2; i < pr->fi->ntex; i++) {
             NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
@@ -11996,6 +12010,13 @@ static void gtao_before_lighting(Prog *pr) {
     if (vk_ray_sun && scene) {
         vk_end_pass();
         sun_visibility(pr,dv,nv,scene,frame);
+        skip_native_light=world_relight && sun_mask && pr->world_probe && ssgi.albedo && nv &&
+                          gtao_env("LARECOMP_WORLD_SKIP_NATIVE",1);
+        static bool logged_skip;
+        if (skip_native_light && !logged_skip) {
+            LOG("[world] native deferred lighting bypassed\n");
+            logged_skip=true;
+        }
     }
     if (!gtao_on() || (vk_ray_world && sun_mask)) { gtao.ao = VK_NULL_HANDLE; return; }
     vk_end_pass();
@@ -12256,7 +12277,19 @@ static void ssgi_apply(TexBackend *tb) {
     VkImageView in[2] = {gtao.depth, lit};
     if (vk_ray_world && sun_mask && sss_normals) {
 
-        VkImageView src[7] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air,atmosphere.params};
+        VkImageView src[8] = {gtao.depth,sss_normals,ssgi.albedo,atmosphere.map,atmosphere.params,world_air,atmosphere.params,ssgi.albedo};
+        bool emission=world_relight && !room_active && world_aux && world_stencil &&
+                      gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
+        if (emission) {
+            TexBackend *radiance=post_image_f(34,w,h,VK_FORMAT_B10G11R11_UFLOAT_PACK32);
+            VkImageView inputs[]={world_aux,world_stencil};
+            int saved_count=post_nearest_count;
+            post_nearest_count=2;
+            post_pass(cb,"world_emission.frag",inputs,2,radiance,NULL,false);
+            post_nearest_count=saved_count;
+            src[7]=post_view(radiance);
+            if (vk_frame_counter()%120==0) LOG("[world] masked emission active\n");
+        }
         unsigned nlights=world_relight && !gtao_env("LARECOMP_WORLD_DARK_TEST",0) &&
             gtao_env("LARECOMP_WORLD_LOCAL",1) && world_emitters.frame==vk_frame_counter()+1 ? world_emitters.count : 0;
         if (nlights) {
@@ -12282,7 +12315,9 @@ static void ssgi_apply(TexBackend *tb) {
         post_pc_big = world_pc;
         float paths=world_pc[29];
         world_pc[29]=32.f*nlights+floorf(fminf(24.f,fmaxf(1.f,paths)));
-        post_pass(cb, "bounce.frag", src, 7, raw, NULL, false);
+        // Bits 0-4 hold the path count, 5-15 the local emitter count.
+        if (emission) world_pc[29]+=65536.f;
+        post_pass(cb, "bounce.frag", src, 8, raw, NULL, false);
         world_pc[29]=paths;
         post_pc_big = pc;
         // Reuse the same surface sample at every filtering stage. It records
@@ -12354,7 +12389,10 @@ static void ssgi_apply(TexBackend *tb) {
             logged_relight=true;
         }
         VkImageView a[8] = {post_view(raw),gtao.depth,ssgi.albedo,sss_normals,post_view(meta),world_relight ? (ssgi.material ? ssgi.material : ssgi.albedo) : lit,sun_mask};
-        a[7]=a[0];
+        a[7]=emission ? src[7] : a[0];
+        // Binding 7 carries either masked emission (.25) or metered stops (.5).
+        // Fixed exposure uses gains >= 1. Zero is reserved for hybrid lighting.
+        if (emission) pc[31]=.25f;
         if (room_active && world_relight && !ENV("LARECOMP_WORLD_ROOM_EV")) {
             static uint64_t meter_frame;
             bool reuse=meter_frame && meter_frame==frame;

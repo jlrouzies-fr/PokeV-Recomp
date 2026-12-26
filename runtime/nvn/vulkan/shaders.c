@@ -442,9 +442,10 @@ static const char *builtin_src(const char *name, int *stage) {
             "layout(binding=2) uniform sampler2D albedo;\n"
             "layout(binding=5) uniform sampler2D scattered;\n"
             "layout(binding=6) uniform sampler2D emitters;\n"
+            "layout(binding=7) uniform sampler2D radiance;\n"
             "vec3 localLight(vec3 P,vec3 N){\n"
             "    vec3 sum=vec3(0);\n"
-            "    int count=int(pc.opts.y)>>5;\n"
+            "    int count=(int(pc.opts.y)&65535)>>5;\n"
             "    for(int i=0;i<count;i++){\n"
             "        vec4 pt=texelFetch(emitters,ivec2(0,i),0);\n"
             "        vec3 delta=pt.xyz-P;\n"
@@ -572,8 +573,10 @@ static const char *builtin_src(const char *name, int *stage) {
             "            vec2 st=clip.xy/max(clip.w,1e-6)*vec2(.5,-.5)+.5;\n"
             "            if(clip.w>0.&&all(greaterThan(st,vec2(0)))&&all(lessThan(st,vec2(1)))){\n"
             "                vec4 h2=pc.invVP*vec4(clip.xy/clip.w,textureLod(dep,st,0.).r,1.);\n"
-            "                if(abs(h2.w)>1e-6&&distance(h2.xyz/h2.w,hit)<.04+.003*clip.w)\n"
+            "                if(abs(h2.w)>1e-6&&distance(h2.xyz/h2.w,hit)<.04+.003*clip.w){\n"
             "                    rho=textureLod(albedo,st,0.).rgb;\n"
+            "                    if(pc.opts.y>=65536.)sum+=throughput*textureLod(radiance,st,0.).rgb;\n"
+            "                }\n"
             "            }\n"
             "            float nl=max(0.,dot(hN,L));\n"
             "            start=hit+.006*hN;\n"
@@ -711,6 +714,19 @@ static const char *builtin_src(const char *name, int *stage) {
             "    color=sum/max(.0001,weight);\n"
             "}\n";
     }
+    if (!strcmp(name, "world_emission.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return
+            "#version 460\n"
+            "layout(binding=0) uniform sampler2D aux;\n"
+            "layout(binding=1) uniform usampler2D stencilTex;\n"
+            "layout(location=0) out vec4 radiance;\n"
+            "void main(){\n"
+            "    ivec2 p=ivec2(gl_FragCoord.xy);\n"
+            "    uint tag=texelFetch(stencilTex,p,0).r;\n"
+            "    radiance=vec4(tag==1u?max(texelFetch(aux,p,0).rgb,vec3(0)):vec3(0),1.);\n"
+            "}\n";
+    }
     if (!strcmp(name, "world_meter.frag")) {
         *stage = STAGE_FRAGMENT;
         return
@@ -826,7 +842,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "        if(pc.opts.w==.5){\n"
             "            rgb*=exp2(texelFetch(meter,ivec2(0),0).r);\n"
             "            rgb/=1.+dot(rgb,vec3(.2126,.7152,.0722));\n"
-            "        }else rgb*=pc.opts.w;\n"
+            "        }else if(pc.opts.w==.25)rgb+=texelFetch(meter,p,0).rgb;else rgb*=pc.opts.w;\n"
             "        color=vec4(rgb,0.);\n"
             "        return;\n"
             "    }\n"
