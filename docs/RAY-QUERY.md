@@ -339,8 +339,11 @@ waves filtered by the projected pixel footprint. Set
 This is a single interface with a homogeneous medium, estimated RGB
 absorption and scattering coefficients in inverse metres, one visibility
 sample for single scattering, and direct sunlight on the bottom. Mirror
-hits use cached diffuse and emission with sun visibility. No local light
-paths, multiple internal reflections, foam or displacement yet. The depth
+hits use cached diffuse and emission, direct sun and shadowed point
+lights. With a nonzero local radius, reflection rays also see the
+projected disk of in-range lamps before the first blocker. No local
+light scattering underwater, multiple internal reflections, foam or
+displacement yet. The depth
 test can miss shore pixels or accept other horizontal depth writes.
 Without a matching outdoor world pass the original surface stays.
 `LARECOMP_WORLD_WATER_PAIR=1` at the sun dump frame exports

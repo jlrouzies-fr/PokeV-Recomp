@@ -31,6 +31,8 @@ query = (root / "runtime/nvn/vulkan/world_query.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_QUERY", query)
 sky = (root / "runtime/nvn/vulkan/world_sky_glsl.h").read_text(encoding="utf-8")
 src = src.replace("            WORLD_SKY_GLSL", sky)
+brdf = (root / "runtime/nvn/vulkan/world_brdf_glsl.h").read_text(encoding="utf-8")
+src = src.replace("            WORLD_BRDF_GLSL", brdf)
 with tempfile.TemporaryDirectory() as folder:
     for name in ("world", "world_water", "world_dome", "bounce", "world_filter", "world_apply", "bounce_view", "world_temporal", "world_surface", "world_weather", "world_meter", "world_transmission", "world_gloss", "world_emission"):
         path = Path(folder) / (name + ".frag")
@@ -40,9 +42,13 @@ with tempfile.TemporaryDirectory() as folder:
         spv = path.with_suffix(".spv")
         subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-        if name in ("world", "bounce"):
+        if name in ("world", "bounce", "world_water"):
             assert b"SPV_KHR_ray_query" in spv.read_bytes()
             assert "rayQueryConfirmIntersectionEXT" in shader
+        if name == "world_water":
+            water = shader[shader.index("const float eta="):shader.index("vec3 positionAt(")]
+            water += shader[shader.index("float dielectric("):shader.index("vec3 sky(")]
+            water += shader[shader.index("vec3 reflectedSources("):shader.index("vec3 mirror(")]
         if name == "bounce":
             glossy = shader[shader.index("vec3 fresnel("):shader.index("float random01(inout uint state);")]
             glossy += shader[shader.index("float lightPdf("):shader.index("// Next-event estimation")]
@@ -102,6 +108,16 @@ layout(local_size_x=128) in;
 layout(buffer_reference,std430) buffer Results {vec4 sums[];};
 layout(push_constant) uniform Test {uvec2 outAddr;} pc;
 """ + glossy + """
+// Exercise the live mirror code with one unit source, no falloff
+// clamp, range 2, radius 0.25, behind a tree node containing the eye.
+const int weather=0,emitters=1,WORLD_LIGHT_COUNT=2;
+vec4 sampleLight(int bindingIndex,ivec2 p,int lod){
+    if(bindingIndex==weather)return vec4(0.,0.,.25,0.);
+    if(p.y==0)return p.x==0?vec4(-2.):vec4(2.);
+    return p.x==0?vec4(0.,0.,1.,2.):vec4(1.,.5,.25,0.);
+}
+#define texelFetch sampleLight
+""" + water + """
 void main(){
     uint k=gl_LocalInvocationID.x;
     vec3 sum=vec3(0);
@@ -134,7 +150,16 @@ void main(){
         }
     }
     Results(pc.outAddr).sums[k]=vec4(sum/256.,disk/256.);
-    Results(pc.outAddr).sums[k+128u]=vec4(lambert/256.,error,0.,0.);
+    vec3 p=vec3(0),d=vec3(0,0,1);
+    vec3 energy=reflectedSources(p,d,2.)*(pi*.25*.25);
+    float residual=length(energy-vec3(.5,.25,.125));
+    residual+=length(reflectedSources(p,d,.74));
+    residual+=length(reflectedSources(p,-d,2.));
+    residual+=length(reflectedSources(p,d.yzx,2.));
+    residual+=length(reflectedSources(vec3(0,0,-3),d,10.));
+    float edge=dielectric(float(k)/127.);
+    float reflectionError=abs(dielectric(0.)-1.)+abs(dielectric(1.)-.02037319);
+    Results(pc.outAddr).sums[k+128u]=vec4(lambert/256.,error,residual,reflectionError+abs(edge-clamp(edge,0.,1.)));
 }
 """, encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)

@@ -7367,7 +7367,7 @@ static float world_sky_mix;
 static bool world_relight, world_full, world_full_sun;
 static bool room_active;
 static float room_exposure;
-static VkImageView world_air;
+static VkImageView world_air, water_emitters;
 // The exterior backdrop is a forward draw after deferred lighting. Its material
 // chooses a directional source with CB7[33].y, just as opaque geometry selects
 // a source by stencil. Carry the selector for one frame, never the lit color.
@@ -11908,6 +11908,7 @@ static void sun_visibility(Prog *pr, VkImageView depth, VkImageView normal, uint
             water_path_pc[27]=(tau>0.f?1:0) + (gtao_env("LARECOMP_WORLD_WAVES",1)?2:0) + (emit?4:0);
             water_path_pc[29]=(float)(frame%2592000u)/60.f;
             water_path_pc[28]=pc[28];
+            water_emitters=VK_NULL_HANDLE;
             water_path_frame=vk_frame_counter()+1;
         }
         post_pc_big=params_pc;
@@ -12399,6 +12400,10 @@ static void ssgi_apply(TexBackend *tb) {
             vk_full_barrier(cb);
             rec_CmdCopyBufferToImage(cb,data.buf,lights->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
             src[6]=post_view(lights);
+            if (water_path_frame==vk_frame_counter()+1) {
+                water_path_pc[27]=(float)(((unsigned)water_path_pc[27]&7u) + 8u*nrows);
+                water_emitters=src[6];
+            }
         }
         if (world_relight && vk_frame_counter()%120==0)
             LOG("[world] transport frame %llu sun %.6f %.6f %.6f power %.4f %.4f %.4f emitters %u rows %u\n",
@@ -12916,14 +12921,14 @@ static void water_apply_pending(void) {
         int nearest=post_nearest_count;
         post_nearest_count=4;
         post_pc_big=water_path_pc;
-        VkImageView layers[]={dnow,dpre,world_air,atmosphere.params};
+        VkImageView layers[]={dnow,dpre,world_air,atmosphere.params,water_emitters?water_emitters:atmosphere.params};
         bool pair=sun_dump && gtao_env("LARECOMP_WORLD_WATER_PAIR",0);
         VkImageView target=post_view(tb);
         if (pair) {
             water_pair[0]=post_image(44,tb->width,tb->height);
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[0],NULL,false);
         }
-        post_pass_ex(vk_cmd(),"world_water.frag",layers,4,tb,NULL,false,NULL,5);
+        post_pass_ex(vk_cmd(),"world_water.frag",layers,5,tb,NULL,false,NULL,5);
         if (pair) {
             water_pair[1]=post_image(45,tb->width,tb->height);
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[1],NULL,false);

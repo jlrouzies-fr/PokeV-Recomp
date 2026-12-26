@@ -233,6 +233,7 @@ int main(int argc, char **argv) {
             for (int i=128;i<256;i++) {
                 irradiance+=result[i][0]/128.;
                 assert(result[i][1]<1e-5f);
+                assert(result[i][2]<1e-5f && result[i][3]<1e-5f);
             }
             assert(irradiance>.999 && irradiance<1.001);
             double reference[] = {0.30685281944, 0.59764052189, 1.0, .5};
@@ -303,7 +304,7 @@ int main(int argc, char **argv) {
     else if (cdf)
         printf("GPU emitter distribution verified for %d sources\n", entries);
     else if (gloss)
-        puts("GPU GGX white furnace, sphere irradiance, endpoints and emitter MIS verified");
+        puts("GPU GGX white furnace, sphere irradiance, water Fresnel, light occlusion and emitter MIS verified");
     else if (collision)
         puts("GPU displaced key, slot reuse and concurrent collisions verified");
     else
