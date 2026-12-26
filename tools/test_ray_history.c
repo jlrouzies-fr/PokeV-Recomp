@@ -1,0 +1,195 @@
+// Headless GPU regression test for the production history compute shader.
+// One workgroup, one submitted triangle, 2,048 builds without resubmission.
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vulkan/vulkan.h>
+
+#define CHECK(call)                                                                                                    \
+    do {                                                                                                               \
+        VkResult result = (call);                                                                                      \
+        if (result != VK_SUCCESS) {                                                                                    \
+            fprintf(stderr, "%s failed (%d)\n", #call, result);                                                        \
+            exit(1);                                                                                                   \
+        }                                                                                                              \
+    } while (0)
+
+enum { FRAMES = 2048, TABLE = 128, BYTES = 256 * 1024 };
+typedef struct {
+    VkDeviceAddress mesh, index, history;
+    uint32_t first, capacity;
+    float eye[4], inverse[16];
+} Params;
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
+    VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+    VkInstance instance;
+    CHECK(vkCreateInstance(&ii, NULL, &instance));
+    VkPhysicalDevice gpu = VK_NULL_HANDLE, devices[16];
+    uint32_t n = 16, family = 0;
+    CHECK(vkEnumeratePhysicalDevices(instance, &n, devices));
+    for (uint32_t j = 0; j < n && !gpu; j++) {
+        VkPhysicalDeviceBufferDeviceAddressFeatures addr = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+        VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &addr};
+        vkGetPhysicalDeviceFeatures2(devices[j], &f);
+        if (!addr.bufferDeviceAddress)
+            continue;
+        VkQueueFamilyProperties props[64];
+        uint32_t count = 64;
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[j], &count, props);
+        for (uint32_t i = 0; i < count; i++)
+            if (props[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+                family = i;
+                gpu = devices[j];
+                break;
+            }
+    }
+    assert(gpu);
+    float priority = .1f;
+    VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                                  .queueFamilyIndex = family,
+                                  .queueCount = 1,
+                                  .pQueuePriorities = &priority};
+    VkPhysicalDeviceBufferDeviceAddressFeatures addr = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, .bufferDeviceAddress = VK_TRUE};
+    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                             .pNext = &addr,
+                             .queueCreateInfoCount = 1,
+                             .pQueueCreateInfos = &qi};
+    VkDevice dev;
+    CHECK(vkCreateDevice(gpu, &di, NULL, &dev));
+    VkQueue q;
+    vkGetDeviceQueue(dev, family, 0, &q);
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                             .size = BYTES,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
+    VkBuffer buffer;
+    CHECK(vkCreateBuffer(dev, &bi, NULL, &buffer));
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(dev, buffer, &req);
+    VkPhysicalDeviceMemoryProperties mem;
+    vkGetPhysicalDeviceMemoryProperties(gpu, &mem);
+    uint32_t mt = 0, flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (; mt < mem.memoryTypeCount; mt++)
+        if ((req.memoryTypeBits & (1u << mt)) && (mem.memoryTypes[mt].propertyFlags & flags) == flags)
+            break;
+    assert(mt < mem.memoryTypeCount);
+    VkMemoryAllocateFlagsInfo af = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+                                    .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                               .pNext = &af,
+                               .allocationSize = req.size,
+                               .memoryTypeIndex = mt};
+    VkDeviceMemory memory;
+    CHECK(vkAllocateMemory(dev, &ai, NULL, &memory));
+    CHECK(vkBindBufferMemory(dev, buffer, memory, 0));
+    void *base;
+    CHECK(vkMapMemory(dev, memory, 0, BYTES, 0, &base));
+    memset(base, 0, BYTES);
+    VkBufferDeviceAddressInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
+    VkDeviceAddress start = vkGetBufferDeviceAddress(dev, &info);
+    Params pc = {
+        .mesh = start, .index = start + 128 * 1024, .history = start + 160 * 1024, .first = 1, .capacity = FRAMES};
+    for (int i = 0; i < 4; i++)
+        pc.inverse[i * 5] = 1;
+    uint32_t *mesh = base, *index = mesh + 128 * 1024 / 4;
+    mesh[5] = 1; // active cascade
+    float pos[12] = {2, 0, 0, 0, 3, 0, 0, 0, 2, .5f, 0, 0};
+    memcpy(mesh + 16, pos, sizeof pos);
+    mesh[19] = 0x90102030;
+    mesh[23] = 0xabcdefab;
+    mesh[27] = 12345;
+    index[0] = 42;
+    index[1] = 1;
+    index[3] = 0xff778899;
+    FILE *f = fopen(argv[1], "rb");
+    assert(f);
+    fseek(f, 0, SEEK_END);
+    size_t size = ftell(f);
+    rewind(f);
+    uint32_t *code = malloc(size);
+    assert(code);
+    size_t got = fread(code, 1, size, f);
+    assert(got == size);
+    fclose(f);
+    VkShaderModuleCreateInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
+    VkShaderModule shader;
+    CHECK(vkCreateShaderModule(dev, &si, NULL, &shader));
+    free(code);
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc};
+    VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                     .pushConstantRangeCount = 1,
+                                     .pPushConstantRanges = &range};
+    VkPipelineLayout layout;
+    CHECK(vkCreatePipelineLayout(dev, &li, NULL, &layout));
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .layout = layout,
+                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                .module = shader,
+                                                .pName = "main"}};
+    VkPipeline pipe;
+    CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe));
+    VkCommandPoolCreateInfo poolinfo = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                        .queueFamilyIndex = family,
+                                        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT};
+    VkCommandPool pool;
+    CHECK(vkCreateCommandPool(dev, &poolinfo, NULL, &pool));
+    VkCommandBufferAllocateInfo alloc = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1};
+    VkCommandBuffer cmd;
+    CHECK(vkAllocateCommandBuffers(dev, &alloc, &cmd));
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
+    VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                               .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                               .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
+    for (int test = 0; test < 3; test++) {
+        if (test == 1)
+            pc.inverse[0] = 10; // triangle returns to the view
+        if (test == 2) {
+            index[0] = 42;
+            index[1] = 1;
+            pc.eye[0] = 200;
+        } // leave the area
+        mesh[13] = 0;
+        CHECK(vkBeginCommandBuffer(cmd, &begin));
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        for (int step = 0; step <= (test ? 0 : FRAMES); step++) {
+            vkCmdDispatch(cmd, 1, 1, 1);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
+                                 &barrier, 0, NULL, 0, NULL);
+        }
+        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0,
+                             NULL, 0, NULL);
+        barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        CHECK(vkEndCommandBuffer(cmd));
+        CHECK(vkQueueSubmit(q, 1, &submit, VK_NULL_HANDLE));
+        CHECK(vkQueueWaitIdle(q));
+        if (!test) {
+            assert(mesh[13] == FRAMES && index[TABLE * 4 + 1] == FRAMES);
+            for (int i = 1; i <= FRAMES; i++)
+                for (int j = 0; j < 12; j++)
+                    assert(mesh[16 + i * 12 + j] == (j == 3 ? 0x90778899u : mesh[16 + j]));
+        } else
+            assert(mesh[13] == 0 && index[0] == 0);
+    }
+    vkDestroyCommandPool(dev, pool, NULL);
+    vkDestroyPipeline(dev, pipe, NULL);
+    vkDestroyPipelineLayout(dev, layout, NULL);
+    vkDestroyShaderModule(dev, shader, NULL);
+    vkUnmapMemory(dev, memory);
+    vkDestroyBuffer(dev, buffer, NULL);
+    vkFreeMemory(dev, memory, NULL);
+    vkDestroyDevice(dev, NULL);
+    vkDestroyInstance(instance, NULL);
+    puts("GPU history verified through 2048 missed submissions, view return and distance eviction");
+    return 0;
+}

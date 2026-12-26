@@ -183,8 +183,8 @@ Grass and actors are subsets of the totals. A sampled count over capacity
 logs `OVERFLOW` and excess writes are dropped.
 
 A GPU table keeps previously submitted static scenery (landscape and
-stencil class 1) within 72 m of the last camera, for up to 1,800 missed
-builds. It stores actual triangle positions, cutout coverage and color.
+stencil class 1) within 72 m of the camera. Offscreen surfaces do not expire on
+a timer when the camera remains in this neighborhood. It stores actual triangle positions, cutout coverage and color.
 The key combines vertex buffer, material, instance, primitive and a 4 m
 world cell. Geometry shaders claim a slot and publish the current source
 index. After a barrier a compute dispatch refreshes each occupied slot
@@ -245,6 +245,11 @@ after the switch. Run these checks with glslc and spirv-val on PATH.
     python tools/test_ray_capture.py
     python tools/test_ray_sun.py
     python tools/test_ray_world.py --log path/to/test.log
+
+Run `python tools/test_ray_world.py --gpu` with a C compiler and Vulkan
+1.2 development files for a headless retention check. The production
+compute shader runs on a synthetic triangle through 2,048 missed builds.
+The check covers positions, opacity masks, cached color and eviction.
 
 For a retention test, enable world mode before turning the camera. Set
 `LARECOMP_HISTORY_COMPARE=1` and pick a nonzero `LARECOMP_SUN_DUMP` frame

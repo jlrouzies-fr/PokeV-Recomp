@@ -1,10 +1,20 @@
 """Validate live ray-query passes and optionally check a renderer capture."""
 import argparse
 import ast
+import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--gpu", action="store_true", help="Run headless Vulkan retention tests")
+parser.add_argument("--log", type=Path)
+parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
+args = parser.parse_args()
+if args.history and not args.log:
+    parser.error("--history requires --log")
 
 root = Path(__file__).resolve().parents[1]
 src = (root / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
@@ -26,24 +36,21 @@ with tempfile.TemporaryDirectory() as folder:
             assert "original" not in shader and "binding=2" not in shader
 
     source = (root / "runtime/nvn/vulkan/ray.c").read_text(encoding="utf-8")
-    compute = source.split("static const char history_source[] =", 1)[1].split("static const char color_source", 1)[0]
-    path = Path(folder) / "history.comp"
-    path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', compute, re.M)), encoding="utf-8")
-    subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
-    subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+    for name, end in (("history", "static const char color_source"), ("color", "static bool color_init")):
+        compute = source.split(f"static const char {name}_source[] =", 1)[1].split(end, 1)[0]
+        path = Path(folder) / (name + ".comp")
+        spv = path.with_suffix(".spv")
+        path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', compute, re.M)), encoding="utf-8")
+        subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
+        subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
+        if name == "history" and args.gpu:
+            exe = Path(folder) / ("history.exe" if os.name == "nt" else "history")
+            cc = shlex.split(os.environ.get("CC", "clang"))
+            lib = "-lvulkan-1" if os.name == "nt" else "-lvulkan"
+            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_ray_history.c"),
+                                 lib, "-o", str(exe)], check=True)
+            subprocess.run([exe, spv], check=True)
 
-    compute = source.split("static const char color_source[] =", 1)[1].split("static bool color_init", 1)[0]
-    path = Path(folder) / "color.comp"
-    path.write_text("".join(ast.literal_eval(s) for s in re.findall(r'^\s*("(?:\\.|[^"\\])*")', compute, re.M)), encoding="utf-8")
-    subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
-    subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-
-parser = argparse.ArgumentParser()
-parser.add_argument("--log", type=Path)
-parser.add_argument("--history", action="store_true", help="Require a paired offscreen-caster test after a camera turn")
-args = parser.parse_args()
-if args.history and not args.log:
-    parser.error("--history requires --log")
 if args.log:
     log = args.log.read_text(encoding="utf-8", errors="replace")
     for marker in ("validation enabled (stop on error)", "validation run: ending", "[world] live BVH ready",
@@ -80,6 +87,8 @@ if args.log:
         print(f"Retained geometry darkened {darkened} shadow pixels, brightened {brightened}")
         assert darkened > 0 and brightened == 0, "Inconsistent history visibility"
         assert "[world] weather 1 transform" in log
+        colors = re.findall(r"albedo refreshed (\d+) retained (\d+)", log)
+        assert any(int(a) and int(b) for a,b in colors), "No offscreen albedo reused"
     stats = re.findall(r"grass (\d+) actors (\d+) water-next (\d+)/(\d+)", log)
     assert any(int(grass) and int(actor) for grass, actor, _, _ in stats)
     assert all(int(n) <= int(cap) for _, _, n, cap in stats)
