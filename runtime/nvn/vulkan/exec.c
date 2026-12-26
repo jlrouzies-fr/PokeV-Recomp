@@ -12330,7 +12330,8 @@ static void ssgi_apply(TexBackend *tb) {
                 world_pc[24],world_pc[25],world_pc[26],nlights,nrows);
         int saved = post_nearest_count;
         post_nearest_count = 2;
-        if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) vk_ray_remember_color(gtao.depth,ssgi.albedo,pc);
+        if (gtao_env("LARECOMP_WORLD_COLOR_CACHE",1)) vk_ray_remember_color(gtao.depth,ssgi.albedo,
+            emission && gtao_env("LARECOMP_WORLD_EMISSION_CACHE",1) ? src[7] : VK_NULL_HANDLE,pc);
         bool temporal = gtao_env("LARECOMP_WORLD_TEMPORAL",1) != 0;
         uint64_t frame = vk_frame_counter();
         float strength = world_pc[27];

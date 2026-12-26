@@ -20,8 +20,9 @@
     "        ivec2 k=clamp(ivec2(b),ivec2(0),ivec2(7));\n"\
     "        if(fract(b.x)+fract(b.y)>1.)k=7-k;\n"\
     "        int j=k.x+8*k.y;\n"\
-    "        if((mesh.v[i+1+(j>>5)].w&(1u<<(j&31)))==0u)continue;\n"\
-    "        float opacity=unpackUnorm4x8(mesh.v[i].w).a;\n"\
+    "        bool emissive=(mesh.v[i].w>>24)==254u;\n"\
+    "        if(!emissive&&(mesh.v[i+1+(j>>5)].w&(1u<<(j&31)))==0u)continue;\n"\
+    "        float opacity=emissive?1.:unpackUnorm4x8(mesh.v[i].w).a;\n"\
     "        if(!shadow&&opacity<1.){\n"\
     "            float xi=fract(52.982*fract(dot(dir,vec3(19.231,7.17,42.59))+float(i%997u)*.173));\n"\
     "            if(xi>=opacity)continue;\n"\

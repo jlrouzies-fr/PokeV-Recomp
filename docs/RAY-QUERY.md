@@ -305,8 +305,15 @@ Set the switch to zero to run the original lighting before discarding it.
 `LARECOMP_WORLD_EMISSION=1` (default) carries the masked auxiliary
 material emission on recognized outdoor stencil-1 pixels into primary
 radiance and depth-validated on-screen secondary hits. It excludes the
-room's baked target and character materials. Offscreen mesh emission
-is unavailable. The dark test suppresses this source as well.
+room's baked target and character materials. With `LARECOMP_WORLD_EMISSION_CACHE=1` (default), the static
+geometry cache remembers emission at depth-validated triangle centers.
+It packs RGB and a shared exponent into 24 bits alongside the age
+counter. Only fully opaque triangles within two meters of their
+centroid can carry the cached sample. A reserved opacity byte (254)
+lets traversal distinguish the sample from a cutout mask. The current
+G-buffer takes priority for visible hits. This is a per-triangle
+approximation and offscreen changes are unknown until reobservation.
+Disable it for comparisons or rapidly animated sources. The dark test suppresses this source as well.
 
  The matched instanced point-light draw supplies up to 1024 positive
 emitters per frame. The transport pass evaluates distance attenuation

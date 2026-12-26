@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(root / "tools/test_ray_history.c"),
                                  lib, "-o", str(exe)], check=True)
             subprocess.run([exe, spv], check=True)
+            subprocess.run([exe, spv, "emission"], check=True)
             path = Path(folder) / "gloss.comp"
             path.write_text("""#version 460
 #extension GL_EXT_buffer_reference2 : require
@@ -154,6 +155,8 @@ if args.log:
             assert original.size == traced.size
             assert tuple((n + 1) // 2 for n in original.size) == rgb.size
             assert ImageChops.difference(original.convert("RGB"), traced.convert("RGB")).getbbox()
+            if args.dark:
+                assert not traced.convert("RGB").getbbox(), "Residual light after replacing native RGB"
             print("Paired lighting views", traced.size)
     if args.history:
         rows = re.findall(r"retained (\d+)/(\d+) index-misses (\d+)", log)

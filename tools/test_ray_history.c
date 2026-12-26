@@ -26,7 +26,9 @@ typedef struct {
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     bool gloss = argc == 3 && !strcmp(argv[2], "gloss");
-    bool collision = argc == 3 && !gloss;
+    bool glow = argc == 3 && !strcmp(argv[2], "emission");
+    bool collision = argc == 3 && !gloss && !glow;
+    bool history = !collision && !gloss;
     bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -110,6 +112,11 @@ int main(int argc, char **argv) {
     index[0] = 42;
     index[1] = 1;
     index[3] = 0xff778899;
+    if (glow) {
+        mesh[19] = 0xff102030;
+        mesh[23] = mesh[27] = UINT32_MAX;
+        index[2] = 0x80abc000;
+    }
     FILE *f = fopen(argv[1], "rb");
     assert(f);
     fseek(f, 0, SEEK_END);
@@ -153,7 +160,7 @@ int main(int argc, char **argv) {
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
-    for (int test = 0; test < (argc == 3 ? 1 : 4); test++) {
+    for (int test = 0; test < (history ? 4 : 1); test++) {
         if (collision) {
             // A long camera sweep can leave deleted markers in every slot.
             // Make all inserting threads compete for the same reusable hole.
@@ -181,7 +188,7 @@ int main(int argc, char **argv) {
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-        for (int step = 0; step <= ((test || argc == 3) ? 0 : FRAMES); step++) {
+        for (int step = 0; step <= ((test || !history) ? 0 : FRAMES); step++) {
             vkCmdDispatch(cmd, 1, 1, 1);
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
                                  &barrier, 0, NULL, 0, NULL);
@@ -223,9 +230,15 @@ int main(int argc, char **argv) {
             }
         } else if (!test) {
             assert(mesh[13] == FRAMES && index[TABLE * 4 + 1] == FRAMES);
+            if (glow) {
+                assert(index[TABLE * 4 + 3] == FRAMES + 1);
+                assert(mesh[19] == 0xfe102030 && mesh[23] == 0x80abc0);
+                assert(index[2] == 0x80abc010);
+            }
+            uint32_t material = glow ? 0xfe778899u : 0x90778899u;
             for (int i = 1; i <= FRAMES; i++)
                 for (int j = 0; j < 12; j++)
-                    assert(mesh[16 + i * 12 + j] == (j == 3 ? 0x90778899u : mesh[16 + j]));
+                    assert(mesh[16 + i * 12 + j] == (j == 3 ? material : mesh[16 + j]));
         } else if (test == 1) {
             assert(mesh[13] == 1 && index[0] == 42);
         } else
@@ -240,7 +253,9 @@ int main(int argc, char **argv) {
     vkFreeMemory(dev, memory, NULL);
     vkDestroyDevice(dev, NULL);
     vkDestroyInstance(instance, NULL);
-    if (gloss)
+    if (glow)
+        puts("GPU emission and albedo preserved through offscreen retention");
+    else if (gloss)
         puts("GPU GGX white furnace verified at normal and grazing incidence");
     else if (collision)
         puts("GPU displaced key, slot reuse and concurrent collisions verified");

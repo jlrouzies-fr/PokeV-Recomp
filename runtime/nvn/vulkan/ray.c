@@ -515,11 +515,14 @@ static const char history_source[] =
     "        table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
     "        return;\n"
     "    }\n"
+    "    // Low byte: age. Upper 24 bits: depth-validated static emission.\n"
+    "    uint age=entry.z&255u, glow=entry.z&0xffffff00u;\n"
+    "    uint target=from;\n"
     "    if(fresh){\n"
     "        for(uint i=0;i<3;i++)cache.v[3u*slot+i]=mesh.v[from+i];\n"
-    "        table.v[slot]=uvec4(entry.x,0,0,entry.w);\n"
+    "        table.v[slot]=uvec4(entry.x,0,glow,entry.w);\n"
     "    }else{\n"
-    "        table.v[slot].z=min(entry.z+1u,16u);\n"
+    "        table.v[slot].z=glow|min(age+1u,16u);\n"
     "        mat4 vp=pc.relativeVP;\n"
     "        bool inside=true;\n"
     "        for(uint i=0;i<3;i++){\n"
@@ -527,7 +530,7 @@ static const char history_source[] =
     "            inside=inside&&h.z>=0.&&h.z<=h.w&&all(lessThan(abs(h.xy),vec2(.995*h.w)));\n"
     "        }\n"
     "        if(inside){\n"
-    "            if(entry.z>15u)table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
+    "            if(age>15u)table.v[slot]=uvec4(0xffffffffu,0,0,0);\n"
     "            return;\n"
     "        }\n"
     "        uint dst=atomicAdd(mesh.stats[11],1u);\n"
@@ -536,7 +539,16 @@ static const char history_source[] =
     "            cache.v[from].w=(cache.v[from].w&0xff000000u)|(entry.w&0xffffffu);\n"
     "            atomicAdd(table.v[gl_NumWorkGroups.x*128u].y,1u);\n"
     "        }\n"
-    "        for(uint i=0;i<3;i++)mesh.v[3u*(pc.first+dst)+i]=cache.v[from+i];\n"
+    "        target=3u*(pc.first+dst);\n"
+    "        for(uint i=0;i<3;i++)mesh.v[target+i]=cache.v[from+i];\n"
+    "    }\n"
+    "    // Only opaque triangles have a spare mask. The cache always keeps\n"
+    "    // the original so emission can disappear when a lamp switches off.\n"
+    "    if(glow!=0u && (mesh.v[target].w>>24)==255u &&\n"
+    "       mesh.v[target+1].w==~0u && mesh.v[target+2].w==~0u){\n"
+    "        mesh.v[target].w=(mesh.v[target].w&0xffffffu)|0xfe000000u;\n"
+    "        mesh.v[target+1].w=glow>>8;\n"
+    "        atomicAdd(table.v[gl_NumWorkGroups.x*128u].w,1u);\n"
     "    }\n"
     "}\n";
 
@@ -546,14 +558,22 @@ static const char color_source[] =
     "#extension GL_EXT_buffer_reference_uvec2 : require\n"
     "layout(local_size_x=128) in;\n"
     "layout(buffer_reference,std430,buffer_reference_align=16) buffer Data {uvec4 v[];};\n"
-    "layout(push_constant) uniform Params {uvec2 indexTable,history; mat4 invVP;} pc;\n"
+    "layout(push_constant) uniform Params {uvec2 indexTable,history; mat4 invVP; uint emission;} pc;\n"
     "layout(binding=0) uniform sampler2D dep;\n"
     "layout(binding=1) uniform sampler2D albedo;\n"
+    "layout(binding=2) uniform sampler2D radiance;\n"
+    "uint packEmission(vec3 v){\n"
+    "    float peak=max(v.x,max(v.y,v.z));\n"
+    "    if(!(peak>1e-5 && peak<65504.))return 0u;\n"
+    "    float e=ceil(log2(peak));\n"
+    "    uvec3 rgb=uvec3(round(clamp(v*exp2(-e),0.,1.)*63.));\n"
+    "    return (uint(e+32.)<<26)|(rgb.b<<20)|(rgb.g<<14)|(rgb.r<<8);\n"
+    "}\n"
     "void main(){\n"
     "    uint slot=gl_GlobalInvocationID.x;\n"
     "    Data table=Data(pc.indexTable);\n"
     "    uvec4 entry=table.v[slot];\n"
-    "    if(entry.x==0u||entry.x==0xffffffffu||entry.z!=0u)return;\n"
+    "    if(entry.x==0u||entry.x==0xffffffffu||(entry.z&255u)!=0u)return;\n"
     "    Data cache=Data(pc.history);\n"
     "    vec3 center=vec3(0);\n"
     "    for(uint i=0;i<3;i++)center+=uintBitsToFloat(cache.v[3u*slot+i].xyz)/3.;\n"
@@ -566,17 +586,30 @@ static const char color_source[] =
     "    if(z<=0.||abs(h.w)<1e-6||distance(h.xyz/h.w,center)>.012+.001*clip.w)return;\n"
     "    vec3 rho=texelFetch(albedo,pixel,0).rgb;\n"
     "    table.v[slot].w=packUnorm4x8(vec4(rho,1.));\n"
+    "    uint glow=0u;\n"
+    "    if(pc.emission!=0u){\n"
+    "        glow=packEmission(texelFetch(radiance,pixel,0).rgb);\n"
+    "        if(glow!=0u){\n"
+    "            // Do not turn an entire facade into a source from one bright pixel.\n"
+    "            for(uint j=0u;j<3u;j++){\n"
+    "                vec3 delta=uintBitsToFloat(cache.v[3u*slot+j].xyz)-center;\n"
+    "                if(dot(delta,delta)>4.)glow=0u;\n"
+    "            }\n"
+    "        }\n"
+    "        if(glow!=0u)atomicAdd(table.v[gl_NumWorkGroups.x*128u].z,1u);\n"
+    "    }\n"
+    "    table.v[slot].z=glow;\n"
     "    atomicAdd(table.v[gl_NumWorkGroups.x*128u].x,1u);\n"
     "}\n";
 
 static bool color_init(VkDevice dev) {
-    VkDescriptorSetLayoutBinding bindings[2];
-    for (int i=0;i<2;i++) bindings[i]=(VkDescriptorSetLayoutBinding){
+    VkDescriptorSetLayoutBinding bindings[3];
+    for (int i=0;i<3;i++) bindings[i]=(VkDescriptorSetLayoutBinding){
         i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
     VkDescriptorSetLayoutCreateInfo di={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount=2,.pBindings=bindings};
+        .bindingCount=3,.pBindings=bindings};
     if (vkCreateDescriptorSetLayout(dev,&di,NULL,&live.colors)!=VK_SUCCESS) return false;
-    VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,80};
+    VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,88};
     VkPipelineLayoutCreateInfo li={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount=1,.pSetLayouts=&live.colors,.pushConstantRangeCount=1,.pPushConstantRanges=&range};
     if (vkCreatePipelineLayout(dev,&li,NULL,&live.color_layout)!=VK_SUCCESS) return false;
@@ -592,20 +625,22 @@ static bool color_init(VkDevice dev) {
 
 // Read only the G-buffer, before post processing. Store the validated
 // intrinsic color for a future frame, never illuminated screen color.
-void vk_ray_remember_color(VkImageView dep,VkImageView albedo,const float *inverse) {
+void vk_ray_remember_color(VkImageView dep,VkImageView albedo,VkImageView emission,const float *inverse) {
     if (!live.built || !live.retain || !dep || !albedo) return;
     VkCommandBuffer cmd=vk_cmd();
     vk_full_barrier(cmd);
     VkDescriptorSet ds=vk_alloc_set(live.colors);
-    VkWriteDescriptorSet writes[2];
-    VkDescriptorImageInfo views[2];
-    for (int i=0;i<2;i++) {
-        views[i]=(VkDescriptorImageInfo){vk_default_sampler(false),i?albedo:dep,VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet writes[3];
+    VkDescriptorImageInfo views[3];
+    VkImageView sources[]={dep,albedo,emission ? emission : albedo};
+    for (int i=0;i<3;i++) {
+        views[i]=(VkDescriptorImageInfo){vk_default_sampler(false),sources[i],VK_IMAGE_LAYOUT_GENERAL};
         writes[i]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=ds,.dstBinding=i,
             .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&views[i]};
     }
-    rec_UpdateDescriptorSets(2,writes);
-    struct { VkDeviceAddress index,history;float inv[16]; } pc={live.index.addr,live.history.addr,{0}};
+    rec_UpdateDescriptorSets(3,writes);
+    struct { VkDeviceAddress index,history;float inv[16];uint32_t emission,pad; }
+        pc={live.index.addr,live.history.addr,{0},emission!=VK_NULL_HANDLE,0};
     memcpy(pc.inv,inverse,sizeof pc.inv);
     rec_CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color);
     rec_CmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,live.color_layout,0,1,&ds,0,NULL);
@@ -744,6 +779,7 @@ static void world_present(uint64_t frame) {
     if (live.seq && vk_completed_seq() >= live.seq) {
         if (vmaInvalidateAllocation(g_vk.vma, live.stats.allocation, 0, WORLD_HEADER+16) == VK_SUCCESS) {
             uint32_t *p = live.stats.mapped;
+            if (live.retain && (p[18] || p[19])) LOG("[world] emission refreshed %u published %u\n",p[18],p[19]);
             if (live.retain) LOG("[world] albedo refreshed %u retained %u\n",p[16],p[17]);
             if (live.retain) LOG("[world] retained %u/%u index-misses %u%s\n",p[13],HISTORY_MAX,p[9],p[13]>HISTORY_MAX ? " OVERFLOW":"");
             LOG("[world] frame %llu triangles %u/%u terrain %u foliage %u other %u cascade %u grass %u actors %u water-next %u/%u%s\n",
