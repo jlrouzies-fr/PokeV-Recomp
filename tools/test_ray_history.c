@@ -26,6 +26,7 @@ typedef struct {
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     bool collision = argc == 3;
+    bool saturated = collision && !strcmp(argv[2], "saturated");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
     VkInstance instance;
@@ -153,6 +154,11 @@ int main(int argc, char **argv) {
                                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT};
     for (int test = 0; test < (collision ? 1 : 3); test++) {
         if (collision) {
+            // A long camera sweep can leave deleted markers in every slot.
+            // Make all inserting threads compete for the same reusable hole.
+            if (saturated)
+                for (int k = 0; k < TABLE; k++)
+                    index[k * 4] = UINT32_MAX;
             // Evict the home slot. The displaced key must still be found.
             index[0] = UINT32_MAX;
             index[1] = 0;

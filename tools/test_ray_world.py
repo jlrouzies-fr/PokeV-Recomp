@@ -76,7 +76,8 @@ void main(){
 """, encoding="utf-8")
             subprocess.run(["glslc", "--target-env=vulkan1.2", path, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.2", spv], check=True)
-            subprocess.run([exe, spv, "collision"], check=True)
+            for scenario in ("collision", "saturated"):
+                subprocess.run([exe, spv, scenario], check=True)
 
 if args.log:
     log = args.log.read_text(encoding="utf-8", errors="replace")
