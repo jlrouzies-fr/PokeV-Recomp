@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scarlet · Vanilla / FLUX target / Painted PT</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;background:#11141a;color:#f5f2ea;font:15px/1.5 system-ui,sans-serif;max-width:2450px;padding:22px clamp(14px,2.4vw,48px) 60px}h1{font-size:clamp(23px,2.4vw,34px);font-weight:540;margin:0;letter-spacing:-.7px}small,.dim{font-size:13px;color:#aab5c5}header,nav,.line,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.line{justify-content:space-between}a{color:#f3cd95;text-underline-offset:3px}nav{gap:7px;margin:17px 0 16px}button{background:#242b36;color:#f8f2e7;border:1px solid #495363;border-radius:8px;font:inherit;line-height:1.2;padding:8px 13px;cursor:pointer}button[aria-pressed=true]{color:#1b222a;background:#ede2c6;border-color:#ede2c6}button:hover{border-color:#f5e1ca}.row{gap:8px}main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px;margin:10px 0 15px}figure{margin:0;min-width:0}figure section{width:100%;aspect-ratio:16/9;position:relative;overflow:hidden;background:#1a2030;cursor:crosshair;touch-action:pan-y;border-radius:7px;isolation:isolate}figure img{width:100%;height:100%;position:absolute;object-fit:contain;inset:0;user-select:none;pointer-events:none;transform-origin:var(--x,50%) var(--y,50%);transform:scale(var(--z,1))}
+figure b{font-size:17px;font-weight:550;letter-spacing:-.25px}figure a{font-size:12px}figcaption{padding:9px 0}label{display:flex;align-items:center;gap:6px;min-width:170px}input{accent-color:#e4c99c;width:110px}.large{grid-template-columns:1fr;margin:18px auto;max-width:1550px}.large figure section{max-height:80vh}.large figure img{object-fit:contain}.large figcaption{font-size:19px}#summary{padding:10px 0;font-size:16px;max-width:85ch}.notes{border-top:1px solid #394251;margin-top:22px;padding-top:12px;color:#b1bfce;max-width:110ch}#actions{font-size:13px}.caption{font-weight:500;letter-spacing:.13em;color:#e5c394;font-size:12px}#target b{color:#d8cdfb}#current b{color:#a7e4c4}.crop{color:#dbc6fd}details{margin-top:14px}summary{cursor:pointer}#small{font-size:13px;color:#a5b1c2}output{min-width:3em}h2{font-size:19px;margin:12px 0 0;font-weight:550}#details{color:#c3cdd8;max-width:103ch}body.wide main:not(.large) section{aspect-ratio:1/1}body.wide main:not(.large) section img{object-fit:cover}#ref{display:flex;gap:16px;flex-wrap:wrap;font-size:13px}.film{min-height:44px}@media(max-width:890px){main{grid-template-columns:1fr;gap:9px}figure b{font-size:16px}.notes{font-size:13px}body{padding:15px}body.wide main:not(.large) section{aspect-ratio:16/9}}
+#menus,#switch,#choices{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#menus{justify-content:space-between;margin:16px 0 12px}nav{margin:0}
+#switch{gap:12px;padding:12px 0;border-top:1px solid #333b48;border-bottom:1px solid #333b48;margin:0 0 12px;font-size:14px}
+#switch[hidden]{display:none}
+#choices button[aria-pressed=true]{background:#d9cff6;border-color:#d9cff6}
+#choices button{padding:7px 12px}#choices kbd{font:12px system-ui;opacity:.76;margin-right:8px}
+#studies span{margin-right:5px}#studies button{font-size:14px}
+#summary{padding:5px 0}.notes{margin-top:16px;font-size:13px}
+#ref a{white-space:nowrap}h1{font-size:clamp(23px,2.1vw,32px)}
+#actions button{padding:6px 11px}#columns{margin-top:3px}
+#current.study b{color:#d8b497}#target.capture b{color:#a7e4c4}
+@media (max-width:900px){#switch{gap:6px}#choices button{font-size:13px}}
+body.wide main:not(.large) section img{width:177.77778%;left:-38.88889%;height:100%;object-fit:contain;transform-origin:center;transform:scale(var(--z,1)) translate(calc(50% - var(--cx,50%)),calc(50% - var(--cy,50%)))}
+@media (max-width:890px){body.wide main:not(.large) section{aspect-ratio:1/1}}
+#compare[hidden]{display:none}
+#proof{border-top:1px solid #394251;margin-top:12px;padding-top:12px}
+#proof summary{font-size:16px;color:#f3cd95}
+#proof div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#proof a{display:block;color:#ede2c6;text-decoration:none}
+#proof span{display:block;margin-top:6px;position:relative;overflow:hidden;aspect-ratio:16/9;border-radius:6px}
+#proof img{display:block;position:absolute;width:100%;height:100%;transform-origin:0 0}
+#proof p{color:#aab5c5;margin:6px 0 12px;font-size:13px}
+</style>
+<header><div><div class="caption">SCARLET &nbsp; / &nbsp; ART DIRECTION</div><h1>Painted PT &nbsp;·&nbsp; Softer lines · 06</h1></div><div id="ref"><a href="PaintedLight.html#friends">Pokémon comparison slider ↗</a></div></header>
+<div id="menus"><nav aria-label="Game locations" id="menu"></nav><nav aria-label="Reference studies" id="studies"><span class="dim">Reference studies</span></nav></div>
+<div id="switch"><span class="dim">Middle image</span><div id="choices" role="group" aria-label="Middle image"></div><button id="compare" aria-pressed="false" style="margin-left:auto">Show previous build</button></div>
+<div class="line" id="actions"><div class="row"><button id="grid" aria-pressed="true">Three across</button><button id="stack">Full width</button><button id="detail">Detail</button></div><div class="row"><label>Zoom <input id="zoom" type="range" min="1" max="4" value="1" step=".1"><output id="scale">1.0×</output></label><button id="reset">Reset</button></div></div>
+<main id="columns">
+<figure><figcaption class="line"><b>Vanilla</b><a target="_blank">Open</a></figcaption><section><img alt="Unmodified game rendering"></section><small></small></figure>
+<figure id="target"><figcaption class="line"><b>FLUX target</b><a target="_blank">Open</a></figcaption><section><img alt="Offline concept for the same view"></section><small></small></figure>
+<figure id="current"><figcaption class="line"><b>Painted PT progress</b><a target="_blank">Open</a></figcaption><section><img alt="Game capture with painted path tracing"></section><small></small></figure>
+</main>
+<div class="line"><div id="small">Move inside a zoomed image to pan all three. Click to lock the view. Use ← and → to browse.</div><div class="row"><button id="prev" aria-label="Previous view">←</button><button id="next" aria-label="Next view">→</button></div></div>
+<h2 id="place"></h2><div id="summary"></div><div id="details"></div>
+<details id="proof"><summary>Same frame · PT lighting and Painted PT</summary>
+<p>These in-game diagnostics share a pose and the same lighting samples. Both use the renderer’s HDR preview curve before the final display transform and interface. Click either crop for its full frame.</p>
+<div><a id="raw" target="_blank">PT lighting ↗<span><img alt="PT lighting"></span></a><a id="styled" target="_blank">Painted PT ↗<span><img alt="Painted PT"></span></a></div></details><div class="notes" id="notes"></div>
+<script>
+const data=[{"id": "garden", "label": "Starters", "note": "Check the paving and Quaxly\u2019s feet. The path now rises up to 12 mm. Show previous build uses the full pack at 70 mm.", "detail": "", "focus": [39, 75], "labels": ["Game capture \u00b7 original lighting", "FLUX.2 Klein \u00b7 generated concept", "Four HD path maps \u00b7 frame 1060 \u00b7 gameplay"], "paths": ["captures/garden-vanilla.webp", "targets/garden.png", "captures/garden-painted.webp"], "dims": ["1920 \u00d7 1080", "1280 \u00d7 720", "3840 \u00d7 2160"], "prior": "captures/garden-previous.webp", "pt": "captures/garden-pt.webp", "options": [{"name": "Natural light", "file": "targets/garden.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}, {"name": "Previous FLUX", "file": "studies/garden-previous.png", "dim": "1280 \u00d7 720", "credit": "Previous FLUX concept"}, {"name": "PT reference", "file": "captures/garden-pt.webp", "dim": "3840 \u00d7 2160", "credit": "In-game PT lighting reference"}], "priorsize": "3840 \u00d7 2160", "proof": ["same-frame/garden-pt.png", "same-frame/garden-painted.png"], "crop": [0.38, 0.753, 4.1]}, {"id": "field", "label": "Field", "note": "Look at the outline around the brim, sleeves and legs. Compare the shadow under the hat with the same-frame PT view.", "detail": "", "focus": [50, 54], "labels": ["Game capture \u00b7 original lighting", "FLUX.2 Klein \u00b7 generated concept", "Base textures \u00b7 frame 985 \u00b7 gameplay"], "paths": ["captures/field-vanilla.webp", "targets/field.png", "captures/field-painted.webp"], "dims": ["1920 \u00d7 1080", "1280 \u00d7 720", "3840 \u00d7 2160"], "prior": "captures/field-previous.webp", "pt": "captures/field-pt.webp", "options": [{"name": "Natural light", "file": "targets/field.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}, {"name": "Previous FLUX", "file": "studies/field-previous.png", "dim": "1280 \u00d7 720", "credit": "Previous FLUX concept"}, {"name": "PT reference", "file": "captures/field-pt.webp", "dim": "3840 \u00d7 2160", "credit": "In-game PT lighting reference"}], "priorsize": "3840 \u00d7 2160", "proof": ["same-frame/field-pt.png", "same-frame/field-painted.png"], "crop": [0.5, 0.5, 3.3]}, {"id": "coast", "label": "Waterfall", "note": "Inspect the cliff and waterfall. Sunlight and cloud cover vary between these replays.", "detail": "", "focus": [81, 29], "labels": ["Game capture \u00b7 original lighting", "FLUX.2 Klein \u00b7 generated concept", "Base textures \u00b7 frame 1840 \u00b7 gameplay"], "paths": ["captures/coast-vanilla.webp", "targets/coast.png", "captures/coast-painted.webp"], "dims": ["1920 \u00d7 1080", "1280 \u00d7 720", "3840 \u00d7 2160"], "prior": "captures/coast-previous.webp", "pt": "captures/coast-pt.webp", "options": [{"name": "Natural light", "file": "targets/coast.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}, {"name": "Previous FLUX", "file": "studies/coast-previous.png", "dim": "1280 \u00d7 720", "credit": "Previous FLUX concept"}, {"name": "PT reference", "file": "captures/coast-pt.webp", "dim": "3840 \u00d7 2160", "credit": "In-game PT lighting reference"}], "priorsize": "3840 \u00d7 2160", "proof": ["same-frame/coast-pt.png", "same-frame/coast-painted.png"], "crop": [0.8, 0.29, 1.82]}, {"id": "desert", "label": "Badlands", "note": "Check the rock faces above the crates. Use Show previous build for the heavier linework. Weather and pose can vary between replays.", "detail": "", "focus": [28, 28], "labels": ["Game capture \u00b7 original lighting", "FLUX.2 Klein \u00b7 generated concept", "Base textures \u00b7 limited memory, history off \u00b7 frame 1760 \u00b7 gameplay"], "paths": ["captures/desert-vanilla.webp", "targets/desert.png", "captures/desert-painted.webp"], "dims": ["1920 \u00d7 1080", "1280 \u00d7 720", "1920 \u00d7 1080"], "prior": "captures/desert-previous.webp", "pt": "captures/desert-pt.webp", "options": [{"name": "Natural light", "file": "targets/desert.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}, {"name": "Previous FLUX", "file": "studies/desert-previous.png", "dim": "1280 \u00d7 720", "credit": "Previous FLUX concept"}, {"name": "PT reference", "file": "captures/desert-pt.webp", "dim": "1920 \u00d7 1080", "credit": "In-game PT lighting reference"}], "priorsize": "3840 \u00d7 2160", "proof": ["same-frame/desert-pt.png", "same-frame/desert-painted.png"], "crop": [0.32, 0.224, 1.9]}, {"id": "fire", "label": "Fuecoco", "focus": [70, 38], "centers": [[72, 38], [72, 38], [44, 36]], "paths": ["captures/fire-vanilla.webp", "targets/fire.png", "captures/fire-painted.webp"], "close": true, "labels": ["Game capture \u00b7 original lighting", "FLUX.2 Klein \u00b7 generated concept", "Four HD path maps \u00b7 limited memory, history off \u00b7 frame 1270 \u00b7 photo mode"], "note": "Check both eye highlights and the finer contour around the yellow crest. The previous build is a separate 4K capture.", "detail": "", "options": [{"name": "Natural light", "file": "targets/fire.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}], "prior": "captures/fire-previous.webp", "priorsize": "3840 \u00d7 2160", "priorCenters": [[72, 38], [72, 38], [70, 36]], "dims": ["3840 \u00d7 2160", "1280 \u00d7 720", "1920 \u00d7 1080"]}, {"id": "pair", "label": "Sprigatito & Quaxly", "focus": [32, 41], "centers": [[22, 43], [22, 43], [26, 22]], "paths": ["captures/pair-vanilla.webp", "targets/pair.png", "captures/pair-painted.webp"], "close": true, "labels": ["Game capture \u00b7 original lighting", "FLUX.2 Klein \u00b7 generated concept", "Four HD path maps \u00b7 limited memory, history off \u00b7 frame 1129 \u00b7 photo mode"], "note": "Compare the line around each crest and Quaxly\u2019s feet. Show previous build uses the full pack at 70 mm.", "detail": "", "options": [{"name": "Natural light", "file": "targets/pair.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}], "prior": "captures/pair-previous.webp", "priorsize": "3840 \u00d7 2160", "priorCenters": [[22, 43], [22, 43], [70, 42]], "dims": ["3840 \u00d7 2160", "1280 \u00d7 720", "1920 \u00d7 1080"]}, {"id": "friends", "label": "Pok\u00e9mon", "focus": [48, 56], "paths": ["studies/friends-ref.png", "targets/friends.png", "studies/friendsmix0.png"], "study": true, "labels": ["Supplied game reference", "FLUX.2 Klein \u00b7 generated concept", "Previous FLUX concept"], "note": "Check the four Pok\u00e9mon against the falls, especially the dark coat on Litten and the highlights on Squirtle.", "detail": "", "options": [{"name": "Natural light", "file": "targets/friends.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}], "dims": ["2000 \u00d7 1125", "1280 \u00d7 720", "1280 \u00d7 720"]}, {"id": "falls", "label": "Overlook", "focus": [44, 37], "paths": ["studies/falls-ref.png", "targets/falls.png", "studies/fallsmix0.png"], "study": true, "labels": ["Supplied game reference", "FLUX.2 Klein \u00b7 generated concept", "Previous FLUX concept"], "note": "Check the separation between rock faces and the brightness of the water against the sky.", "detail": "", "options": [{"name": "Natural light", "file": "targets/falls.png", "dim": "1280 \u00d7 720", "credit": "FLUX.2 Klein \u00b7 generated concept"}], "dims": ["1920 \u00d7 1080", "1280 \u00d7 720", "1280 \u00d7 720"]}];
+const el=id=>document.getElementById(id);
+let idx=0,frozen=false,layout=0;
+const cols=el("columns"),panels=[...cols.querySelectorAll("figure")];
+function aim(x,y,custom){
+ const item=data[idx],z=Math.max(1,Number(el('zoom').value));
+ panels.forEach((f,j)=>{
+   const centers=previous&&item.priorCenters?item.priorCenters:item.centers;
+   const [u,v]=custom&&centers?centers[j]:[x,y];
+   f.style.setProperty('--cx',Math.min(100-28.125/z,Math.max(28.125/z,u))+'%');
+   f.style.setProperty('--cy',Math.min(100-50/z,Math.max(50/z,v))+'%');
+ });
+}
+function pan(x,y){aim(x,y,false);cols.style.setProperty("--x",x+"%");cols.style.setProperty("--y",y+"%")}
+function zoom(v){el("zoom").value=v;cols.style.setProperty("--z",String(v));el("scale").value=Number(v).toFixed(1)+"×"}
+function reset(){frozen=false;zoom(1);pan(50,50)}
+function mode(j){layout=j;cols.classList.toggle("large",j===1);document.body.classList.toggle("wide",j===2);["grid","stack","detail"].forEach((id,i)=>el(id).setAttribute("aria-pressed",j===i));reset();if(j===2){zoom(1.7);aim(...data[idx].focus,true);frozen=true}}
+let choice=0;
+const tabs=[];
+function panel(j,label,file,size,caption){
+ let f=panels[j],a=f.querySelector('a'),img=f.querySelector('img');
+ f.querySelector('b').textContent=label;
+ if(img.getAttribute('src')!==file)img.src=file;
+ img.alt=data[idx].label+' · '+label;
+ a.href=file;a.textContent=size+' ↗';a.setAttribute('aria-label','Open '+label+' at '+size);
+ f.querySelector('small').textContent=caption;
+}
+function target(k){
+ let item=data[idx],spec=item.options[k];
+ if(!spec)return;
+ if(!item.study)choice=k;
+ let isPT=spec.name==='PT reference';
+ el('target').classList.toggle('capture',isPT);
+ panel(1,isPT?'PT reference':spec.name==='Previous FLUX'?'Previous FLUX':'FLUX target',spec.file,spec.dim,spec.credit);
+ [...el('choices').children].forEach((b,j)=>b.setAttribute('aria-pressed',j===k));
+}
+let previous=false;
+function refreshBuild(){
+ let item=data[idx],btn=el("compare"),older=previous&&item.prior;
+ btn.hidden=!item.prior;btn.textContent=older?'Show latest build':'Show previous build';
+ btn.setAttribute('aria-pressed',!!older);
+ panel(2,older?'Previous Painted PT':item.study?'Previous FLUX':'Painted PT progress',older?item.prior:item.paths[2],older?item.priorsize:item.dims[2],older?'Earlier Painted PT · separate replay':item.labels[2]);
+}
+el('compare').onclick=()=>{previous=!previous;refreshBuild();if(layout===2)aim(...data[idx].focus,true)};
+function showProof(){
+ const row=data[idx];
+ el("proof").hidden=!row.proof;
+ if(!row.proof||!el("proof").open)return;
+ const [x,y,z]=row.crop;
+ const offset=u=>Math.max(1-z,Math.min(0,.5-z*u))*100;
+ ["raw","styled"].forEach((id,j)=>{
+  let a=el(id),img=a.querySelector("img");
+  img.src=a.href=row.proof[j];
+  img.style.transform='translate('+offset(x)+'%,'+offset(y)+'%) scale('+z+')';
+ });
+}
+el('proof').ontoggle=showProof;
+function select(i){
+ idx=(i+data.length)%data.length;
+ let item=data[idx];
+ el('place').textContent=item.label;showProof();
+ el('summary').textContent=item.note;
+ el('current').classList.toggle('study',!!item.study);
+ panel(0,item.study?'Game reference':'Vanilla',item.paths[0],item.dims[0],item.labels[0]);
+ refreshBuild();
+ el('choices').replaceChildren();el('switch').hidden=item.options.length<2&&!item.prior;
+ item.options.forEach((v,k)=>{
+  let b=document.createElement('button'),key=document.createElement('kbd');key.textContent=k+1;
+  b.append(key,v.name);b.onclick=()=>target(k);el('choices').append(b);
+ });
+ target(item.study?0:Math.min(choice,item.options.length-1));
+ el('notes').textContent=item.close?
+ 'These are independent photo-mode captures. The middle image is an extra FLUX study based on the vanilla view and the approved Pokémon art direction. The camera, poses and game interface can differ.':item.study?
+ 'This study uses a supplied screenshot. Both FLUX images are generated. There is no matching in-game PT replay for this view.':
+ 'The outer images are game captures from separate replays. Poses and weather can vary. Choose PT reference for the traced lighting before the paint pass. FLUX can change faces, silhouettes and interface details.';
+ tabs.forEach((e,j)=>e.setAttribute('aria-pressed',idx===j));mode(layout);
+ try{history.replaceState(null,'','#'+item.id)}catch{}
+}
+data.forEach((item,i)=>{const b=document.createElement('button');b.textContent=item.label;b.onclick=()=>select(i);el(item.study?'studies':'menu').appendChild(b);tabs.push(b)});
+["grid","stack","detail"].forEach((id,i)=>el(id).onclick=()=>mode(i));
+el("zoom").oninput=e=>{frozen=false;zoom(e.target.value)};
+el("reset").onclick=()=>mode(0);
+panels.forEach(f=>{let zone=f.querySelector("section");zone.onpointermove=e=>{if(frozen)return;let r=zone.getBoundingClientRect();pan(100*(e.clientX-r.left)/r.width,100*(e.clientY-r.top)/r.height)};zone.onclick=()=>{if(Number(el("zoom").value)===1)zoom(2);frozen=!frozen}});
+el("prev").onclick=()=>select(idx-1);el("next").onclick=()=>select(idx+1);
+window.addEventListener("keydown",e=>{if(e.altKey||e.ctrlKey||e.metaKey||e.target.tagName==="INPUT")return;if(/^[1-4]$/.test(e.key))target(Number(e.key)-1);if(e.key==="ArrowLeft"||e.key==="ArrowRight")select(idx+(e.key==="ArrowLeft"?-1:1))});
+window.addEventListener('hashchange',()=>{let i=data.findIndex(r=>r.id===location.hash.slice(1));if(i>=0&&i!==idx)select(i)});
+select(Math.max(0,data.findIndex(i=>i.id===location.hash.slice(1))));
+</script></html>

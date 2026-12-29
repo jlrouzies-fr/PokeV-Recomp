@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Paldea · Painted light</title>
+<style>body{background:#152529;color:#fffbeb;font:16px/1.5 system-ui;margin:3vh auto;width:min(94vw,143vh)}small{color:#aecac9;letter-spacing:.15em}h1{font:36px Georgia;margin:6px 0}header,nav,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header,footer{justify-content:space-between}button,a{font:inherit;border:0;border-radius:6px;background:#284047;color:#fff4db;padding:8px 14px;cursor:pointer}button[aria-pressed=true]{color:#102d32;background:#f3d9a3}figure{position:relative;margin:16px 0 0;aspect-ratio:16/9;overflow:hidden;touch-action:none;cursor:ew-resize}img{position:absolute;width:100%;pointer-events:none}i{position:absolute;height:100%;width:2px;background:white}input{width:100%;accent-color:#f3d9a3}p a{display:inline-block}p,footer{color:#c6d9d4;font-size:14px}</style>
+<small>PALDEA &nbsp; / &nbsp; FLUX.2 KLEIN &nbsp; / &nbsp; CONCEPT STUDIES</small><h1>Painted light</h1>
+<header><nav id="sites"></nav><nav id="looks"></nav></header>
+<figure id="stage"><img id="after" alt="FLUX study"><img id="before" alt="Game reference"><i id="line"></i></figure>
+<input id="split" type="range" min="0" max="100" step=".1" value="0" aria-label="Original visible percentage">
+<footer><span>Original game</span><span>Drag to reveal the original · 4 previous · 5 new</span><a id="open" target="_blank">Full concept ↗</a></footer>
+<p><a href="index.html">Gameplay gallery ↗</a> &nbsp; Generated studies at 1280 × 720. The game camera is a reference. Shape, markings and interface details can drift. These frames illustrate art direction and do not measure real-time rendering.</p>
+<script>
+const el=id=>document.getElementById(id);let scene=location.hash==='#falls'?0:1,style=4;
+const chosen=["targets/falls.png", "targets/friends.png"];
+function tabs(id,opts,selected,cb){el(id).replaceChildren();opts.forEach((v,i)=>{let b=document.createElement('button');b.textContent=v;b.setAttribute('aria-pressed',i===selected);b.onclick=()=>{cb(i);render()};el(id).append(b)})}
+function render(){tabs('sites',['Waterfall','Pokémon'],scene,i=>scene=i);tabs('looks',['Cel shading','Gouache','Waterfall mist','Previous mist','Natural light'],style,i=>style=i);let src='studies/'+['falls','friends'][scene];el('before').src=src+'-ref.png';el('open').href=el('after').src=style===4?chosen[scene]:src+(style===3?'mix0':style)+'.png';clip()}
+function clip(){let x=el('split').value;el('before').style.clipPath='inset(0 '+(100-x)+'% 0 0)';el('line').style.left=x+'%'}
+el('split').oninput=clip;let s=el('stage');s.onpointerdown=e=>{s.setPointerCapture(e.pointerId);s.onpointermove(e)};s.onpointermove=e=>{if(s.hasPointerCapture(e.pointerId)){el('split').value=100*(e.clientX-s.getBoundingClientRect().left)/s.clientWidth;clip()}};onkeydown=e=>{if(['1','2','3','4','5'].includes(e.key)){style=Number(e.key)-1;render()}};render()
+</script></html>

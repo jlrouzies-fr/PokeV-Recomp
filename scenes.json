@@ -1,0 +1,518 @@
+[
+  {
+    "id": "garden",
+    "label": "Starters",
+    "note": "Check the paving and Quaxly’s feet. The path now rises up to 12 mm. Show previous build uses the full pack at 70 mm.",
+    "detail": "",
+    "focus": [
+      39,
+      75
+    ],
+    "labels": [
+      "Game capture · original lighting",
+      "FLUX.2 Klein · generated concept",
+      "Four HD path maps · frame 1060 · gameplay"
+    ],
+    "paths": [
+      "captures/garden-vanilla.webp",
+      "targets/garden.png",
+      "captures/garden-painted.webp"
+    ],
+    "dims": [
+      "1920 × 1080",
+      "1280 × 720",
+      "3840 × 2160"
+    ],
+    "prior": "captures/garden-previous.webp",
+    "pt": "captures/garden-pt.webp",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/garden.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      },
+      {
+        "name": "Previous FLUX",
+        "file": "studies/garden-previous.png",
+        "dim": "1280 × 720",
+        "credit": "Previous FLUX concept"
+      },
+      {
+        "name": "PT reference",
+        "file": "captures/garden-pt.webp",
+        "dim": "3840 × 2160",
+        "credit": "In-game PT lighting reference"
+      }
+    ],
+    "priorsize": "3840 × 2160",
+    "proof": [
+      "same-frame/garden-pt.png",
+      "same-frame/garden-painted.png"
+    ],
+    "crop": [
+      0.38,
+      0.753,
+      4.1
+    ],
+    "approvedTarget": "targets/garden.png",
+    "replays": {
+      "vanilla": {
+        "save": "Starter",
+        "clock": "10:06",
+        "inputs": "",
+        "frame": 1060
+      },
+      "painted": {
+        "save": "Starter",
+        "clock": "10:06",
+        "inputs": "",
+        "frame": 1060
+      }
+    }
+  },
+  {
+    "id": "field",
+    "label": "Field",
+    "note": "Look at the outline around the brim, sleeves and legs. Compare the shadow under the hat with the same-frame PT view.",
+    "detail": "",
+    "focus": [
+      50,
+      54
+    ],
+    "labels": [
+      "Game capture · original lighting",
+      "FLUX.2 Klein · generated concept",
+      "Base textures · frame 985 · gameplay"
+    ],
+    "paths": [
+      "captures/field-vanilla.webp",
+      "targets/field.png",
+      "captures/field-painted.webp"
+    ],
+    "dims": [
+      "1920 × 1080",
+      "1280 × 720",
+      "3840 × 2160"
+    ],
+    "prior": "captures/field-previous.webp",
+    "pt": "captures/field-pt.webp",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/field.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      },
+      {
+        "name": "Previous FLUX",
+        "file": "studies/field-previous.png",
+        "dim": "1280 × 720",
+        "credit": "Previous FLUX concept"
+      },
+      {
+        "name": "PT reference",
+        "file": "captures/field-pt.webp",
+        "dim": "3840 × 2160",
+        "credit": "In-game PT lighting reference"
+      }
+    ],
+    "priorsize": "3840 × 2160",
+    "proof": [
+      "same-frame/field-pt.png",
+      "same-frame/field-painted.png"
+    ],
+    "crop": [
+      0.5,
+      0.5,
+      3.3
+    ],
+    "approvedTarget": "targets/field.png",
+    "replays": {
+      "vanilla": {
+        "save": "Field",
+        "clock": "10:06",
+        "inputs": "501:RSTICK_RIGHT:185",
+        "frame": 985
+      },
+      "painted": {
+        "save": "Field",
+        "clock": "10:17",
+        "inputs": "501:RSTICK_RIGHT:185",
+        "frame": 985
+      }
+    }
+  },
+  {
+    "id": "coast",
+    "label": "Waterfall",
+    "note": "Inspect the cliff and waterfall. Sunlight and cloud cover vary between these replays.",
+    "detail": "",
+    "focus": [
+      81,
+      29
+    ],
+    "labels": [
+      "Game capture · original lighting",
+      "FLUX.2 Klein · generated concept",
+      "Base textures · frame 1840 · gameplay"
+    ],
+    "paths": [
+      "captures/coast-vanilla.webp",
+      "targets/coast.png",
+      "captures/coast-painted.webp"
+    ],
+    "dims": [
+      "1920 × 1080",
+      "1280 × 720",
+      "3840 × 2160"
+    ],
+    "prior": "captures/coast-previous.webp",
+    "pt": "captures/coast-pt.webp",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/coast.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      },
+      {
+        "name": "Previous FLUX",
+        "file": "studies/coast-previous.png",
+        "dim": "1280 × 720",
+        "credit": "Previous FLUX concept"
+      },
+      {
+        "name": "PT reference",
+        "file": "captures/coast-pt.webp",
+        "dim": "3840 × 2160",
+        "credit": "In-game PT lighting reference"
+      }
+    ],
+    "priorsize": "3840 × 2160",
+    "proof": [
+      "same-frame/coast-pt.png",
+      "same-frame/coast-painted.png"
+    ],
+    "crop": [
+      0.8,
+      0.29,
+      1.82
+    ],
+    "approvedTarget": "targets/coast.png",
+    "replays": {
+      "vanilla": {
+        "save": "Academy",
+        "clock": "10:06",
+        "inputs": "681:Y:4,806:ZL:4,890:ls:28377/-16384:26,1020:A:5,1080:A:5,1130:A:5,1370:RSTICK_LEFT:47",
+        "frame": 1840
+      },
+      "painted": {
+        "save": "Academy",
+        "clock": "10:06",
+        "inputs": "681:Y:4,806:ZL:4,890:ls:28377/-16384:26,1020:A:5,1080:A:5,1130:A:5,1610:RSTICK_LEFT:47",
+        "frame": 1840
+      }
+    }
+  },
+  {
+    "id": "desert",
+    "label": "Badlands",
+    "note": "Check the rock faces above the crates. Use Show previous build for the heavier linework. Weather and pose can vary between replays.",
+    "detail": "",
+    "focus": [
+      28,
+      28
+    ],
+    "labels": [
+      "Game capture · original lighting",
+      "FLUX.2 Klein · generated concept",
+      "Base textures · limited memory, history off · frame 1760 · gameplay"
+    ],
+    "paths": [
+      "captures/desert-vanilla.webp",
+      "targets/desert.png",
+      "captures/desert-painted.webp"
+    ],
+    "dims": [
+      "1920 × 1080",
+      "1280 × 720",
+      "1920 × 1080"
+    ],
+    "prior": "captures/desert-previous.webp",
+    "pt": "captures/desert-pt.webp",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/desert.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      },
+      {
+        "name": "Previous FLUX",
+        "file": "studies/desert-previous.png",
+        "dim": "1280 × 720",
+        "credit": "Previous FLUX concept"
+      },
+      {
+        "name": "PT reference",
+        "file": "captures/desert-pt.webp",
+        "dim": "1920 × 1080",
+        "credit": "In-game PT lighting reference"
+      }
+    ],
+    "priorsize": "3840 × 2160",
+    "proof": [
+      "same-frame/desert-pt.png",
+      "same-frame/desert-painted.png"
+    ],
+    "crop": [
+      0.32,
+      0.224,
+      1.9
+    ],
+    "approvedTarget": "targets/desert.png",
+    "replays": {
+      "vanilla": {
+        "save": "Academy",
+        "clock": "10:06",
+        "inputs": "681:Y:4,806:ZL:4,890:ls:20390/25650:32,1020:A:5,1080:A:5,1130:A:5,1330:RSTICK_RIGHT:40",
+        "frame": 1760
+      },
+      "painted": {
+        "save": "Academy",
+        "clock": "10:06",
+        "inputs": "681:Y:4,806:ZL:4,890:ls:20390/25650:32,1020:A:5,1080:A:5,1130:A:5,1330:RSTICK_RIGHT:40",
+        "frame": 1760
+      }
+    }
+  },
+  {
+    "id": "fire",
+    "label": "Fuecoco",
+    "focus": [
+      70,
+      38
+    ],
+    "centers": [
+      [
+        72,
+        38
+      ],
+      [
+        72,
+        38
+      ],
+      [
+        44,
+        36
+      ]
+    ],
+    "paths": [
+      "captures/fire-vanilla.webp",
+      "targets/fire.png",
+      "captures/fire-painted.webp"
+    ],
+    "close": true,
+    "labels": [
+      "Game capture · original lighting",
+      "FLUX.2 Klein · generated concept",
+      "Four HD path maps · limited memory, history off · frame 1270 · photo mode"
+    ],
+    "note": "Check both eye highlights and the finer contour around the yellow crest. The previous build is a separate 4K capture.",
+    "detail": "",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/fire.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      }
+    ],
+    "prior": "captures/fire-previous.webp",
+    "priorsize": "3840 × 2160",
+    "priorCenters": [
+      [
+        72,
+        38
+      ],
+      [
+        72,
+        38
+      ],
+      [
+        70,
+        36
+      ]
+    ],
+    "dims": [
+      "3840 × 2160",
+      "1280 × 720",
+      "1920 × 1080"
+    ],
+    "approvedTarget": "targets/fire.png",
+    "replays": {
+      "vanilla": {
+        "save": "Starter",
+        "clock": "10:06",
+        "inputs": "675:DOWN:5,735:A:5,779:A:5,823:A:5,867:A:5,910:A:5,955:A:5,1010:RSTICK_DOWN:20,1080:RSTICK_DOWN:5,1110:RSTICK_RIGHT:24,1190:RSTICK_LEFT:17",
+        "frame": 1128
+      },
+      "painted": {
+        "save": "Starter",
+        "clock": "10:06",
+        "inputs": "765:DOWN:5,825:A:5,869:A:5,913:A:5,957:A:5,1000:A:5,1045:A:5,1100:RSTICK_DOWN:25,1156:RSTICK_RIGHT:16,1214:RSTICK_LEFT:33,1294:RSTICK_RIGHT:8",
+        "frame": 1270
+      }
+    }
+  },
+  {
+    "id": "pair",
+    "label": "Sprigatito & Quaxly",
+    "focus": [
+      32,
+      41
+    ],
+    "centers": [
+      [
+        22,
+        43
+      ],
+      [
+        22,
+        43
+      ],
+      [
+        26,
+        22
+      ]
+    ],
+    "paths": [
+      "captures/pair-vanilla.webp",
+      "targets/pair.png",
+      "captures/pair-painted.webp"
+    ],
+    "close": true,
+    "labels": [
+      "Game capture · original lighting",
+      "FLUX.2 Klein · generated concept",
+      "Four HD path maps · limited memory, history off · frame 1129 · photo mode"
+    ],
+    "note": "Compare the line around each crest and Quaxly’s feet. Show previous build uses the full pack at 70 mm.",
+    "detail": "",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/pair.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      }
+    ],
+    "prior": "captures/pair-previous.webp",
+    "priorsize": "3840 × 2160",
+    "priorCenters": [
+      [
+        22,
+        43
+      ],
+      [
+        22,
+        43
+      ],
+      [
+        70,
+        42
+      ]
+    ],
+    "dims": [
+      "3840 × 2160",
+      "1280 × 720",
+      "1920 × 1080"
+    ],
+    "approvedTarget": "targets/pair.png",
+    "replays": {
+      "vanilla": {
+        "save": "Starter",
+        "clock": "10:06",
+        "inputs": "675:DOWN:5,735:A:5,779:A:5,823:A:5,867:A:5,910:A:5,955:A:5,1010:RSTICK_DOWN:20,1080:RSTICK_DOWN:5,1110:RSTICK_RIGHT:24,1190:RSTICK_LEFT:17",
+        "frame": 1070
+      },
+      "painted": {
+        "save": "Starter",
+        "clock": "10:06",
+        "inputs": "765:DOWN:5,825:A:5,869:A:5,913:A:5,957:A:5,1000:A:5,1045:A:5,1100:RSTICK_DOWN:25,1159:RSTICK_RIGHT:13,1214:RSTICK_LEFT:10",
+        "frame": 1129
+      }
+    }
+  },
+  {
+    "id": "friends",
+    "label": "Pokémon",
+    "focus": [
+      48,
+      56
+    ],
+    "paths": [
+      "studies/friends-ref.png",
+      "targets/friends.png",
+      "studies/friendsmix0.png"
+    ],
+    "study": true,
+    "labels": [
+      "Supplied game reference",
+      "FLUX.2 Klein · generated concept",
+      "Previous FLUX concept"
+    ],
+    "note": "Check the four Pokémon against the falls, especially the dark coat on Litten and the highlights on Squirtle.",
+    "detail": "",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/friends.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      }
+    ],
+    "dims": [
+      "2000 × 1125",
+      "1280 × 720",
+      "1280 × 720"
+    ],
+    "approvedTarget": "targets/friends.png"
+  },
+  {
+    "id": "falls",
+    "label": "Overlook",
+    "focus": [
+      44,
+      37
+    ],
+    "paths": [
+      "studies/falls-ref.png",
+      "targets/falls.png",
+      "studies/fallsmix0.png"
+    ],
+    "study": true,
+    "labels": [
+      "Supplied game reference",
+      "FLUX.2 Klein · generated concept",
+      "Previous FLUX concept"
+    ],
+    "note": "Check the separation between rock faces and the brightness of the water against the sky.",
+    "detail": "",
+    "options": [
+      {
+        "name": "Natural light",
+        "file": "targets/falls.png",
+        "dim": "1280 × 720",
+        "credit": "FLUX.2 Klein · generated concept"
+      }
+    ],
+    "dims": [
+      "1920 × 1080",
+      "1280 × 720",
+      "1280 × 720"
+    ],
+    "approvedTarget": "targets/falls.png"
+  }
+]
