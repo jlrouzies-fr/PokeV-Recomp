@@ -5594,6 +5594,9 @@ static VkSpan far_blur_copy(ShaderInfo *si, Range r, uint64_t *sizep) {
     return vk_transient_copy(tmp, size, 256);
 }
 
+// One-based frame stamp. Only the enclosed, fixture-lit PT path sets it.
+static uint64_t hall_grade_frame;
+
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     TLS_LOCALS();
 #define st_cur() st_l_
@@ -5675,6 +5678,19 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // (lazy heap chunks) pointers in it import their chunks: scanned once per shared copy (LARECOMP_VK_NO_SCAN_ONCE=1:
     // at every draw, as before)
     if (stage == 1 && k == 3 && pp_n) {
+        // The native display pass adds an outdoor night bias after tracing.
+        // Neutralize only this blue translation on the draw-local copy.
+        // Preserve the matrix, exposure, transitions and original guest data.
+        if (g_cur_fs_hash==0xee1726d3a6be2536ull && hall_grade_frame==vk_frame_counter()+1 &&
+            size>=20*16 && r.size>=size) {
+            const float *bias=(const float *)(uintptr_t)r.addr+19*4;
+            if (bias[2]>0.f && bias[2]<.10f && fabsf(bias[0]+.52746f*bias[2])<.0001f &&
+                fabsf(bias[1]-.07449f*bias[2])<.0001f && bias[3]==1.f) {
+                VkSpan graded=vk_transient_copy((const void *)(uintptr_t)r.addr,size,256);
+                memset((float *)graded.ptr+19*4,0,3*sizeof(float));
+                return ubo_span(graded,size);
+            }
+        }
         uint64_t fsz = size;
         VkSpan fb = far_blur_copy(si, r, &fsz);
         if (fb.buf) return ubo_span(fb, fsz);
@@ -9225,6 +9241,8 @@ static uint64_t water_path_frame, rr_sky_frame;
 static _Atomic uint64_t swash_ready;
 static VkImageView rr_sky_view;
 static TexBackend *terminal_pair[2], *filter_input[2];
+static TexBackend *priorWave;
+static unsigned auditSea;
 static TexBackend *water_pair[4], *gather_pair[2], *night_pair[2], *actor_tags, *day_meter_view;
 static bool water_path_enabled(void) {
     return vk_ray_world && ENV("LARECOMP_WORLD_WATER") && atoi(ENV("LARECOMP_WORLD_WATER")) &&
@@ -12132,7 +12150,7 @@ static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
     // 108-111: film normal, nighttime glossy receiver, LED mask and RGB adjustment.
     // 100-101: profile and HDR paint. 102-104: captures. 105-106: rock guide and reflectance. 107: ink audit.
     // 112-113: optional painted stone pattern and its disabled descriptor.
-    static TexBackend img[114]; // 98-99: actor palette.
+    static TexBackend img[116]; // 98-99: actor palette.
     // 97: exposure stencil. 95-96: diffuse plane comparison.
     // 93-94: raw lobes. 92: daylight meter. 91: wet ground.
     // 90: rough body comparison. 88-89: actor normals and audit. 86-87: dermal controls.
@@ -13013,6 +13031,7 @@ static VkSampler post_mip_sampler(void) {
 }
 static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *srcs, int n, TexBackend *dst, const float pc[8],
                          bool clear, TexBackend *sten, int kind) {
+    gp_mark(cb,"post %s",fs);
     if (!sten && kind < 3) kind = 0;
     uint32_t aw = post_area_w && post_area_w < dst->width ? post_area_w : dst->width;
     uint32_t ah = post_area_h && post_area_h < dst->height ? post_area_h : dst->height;
@@ -13059,6 +13078,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
+    gp_mark(cb,"after %s",fs);
 }
 
 // ================================================================== GTAO (ambient occlusion)
@@ -13704,8 +13724,21 @@ void vk_save_skin_pair(uint64_t frame) {
         gather_pair[0]=gather_pair[1]=NULL;
     }
     if (water_pair[0] && water_pair[1]) {
-        renderer_save_texture_tex(water_pair[0],"build/water_before.png");
-        renderer_save_texture_tex(water_pair[1],"build/water_after.png");
+        if(auditSea){
+            for(int i=0;i<2;++i){
+                char path[80];
+                snprintf(path,sizeof(path),"build/sea%u_%d.png",auditSea,i);
+                renderer_save_texture_tex(water_pair[i],path);
+            }
+            char priorPath[80];
+            snprintf(priorPath,sizeof priorPath,"build/sea%u_2.png",auditSea);
+            renderer_save_texture_tex(priorWave,priorPath);
+            priorWave=NULL;
+            auditSea=0;
+        }else{
+            renderer_save_texture_tex(water_pair[0],"build/water_before.png");
+            renderer_save_texture_tex(water_pair[1],"build/water_after.png");
+        }
         if (water_pair[2]) renderer_save_texture_tex(water_pair[2],"build/dome_after.png");
         if (water_pair[3]) renderer_save_texture_tex(water_pair[3],"build/air_before.png");
         water_pair[0]=water_pair[1]=water_pair[2]=water_pair[3]=NULL;
@@ -14149,6 +14182,7 @@ static void ssgi_apply(TexBackend *tb) {
                world_pc[24]==0 && world_pc[25]==0 && world_pc[26]==0 &&
                gtao_env("LARECOMP_WORLD_ROOM_EMISSION",0) &&
                gtao_env("LARECOMP_WORLD_EMISSION",1) && !gtao_env("LARECOMP_WORLD_DARK_TEST",0);
+        hall_grade_frame=closedHall ? fHall+1 : 0;
         if (closedHall)
             world_pc[28]=fminf(6.f,fmaxf(1.f,gtao_env("LARECOMP_WORLD_ROOM_BOUNCES",world_pc[28])));
         bool cloth_finish=world_relight && gtao_env("LARECOMP_WORLD_FABRIC",0);
@@ -15294,8 +15328,13 @@ static void water_apply_pending(void) {
         bool surf=gtao_env("LARECOMP_WORLD_SURF",0)>0;
         if (surf) water[27]+=.125f;
         post_pc_big=water;
-        VkImageView layers[]={dnow,dpre,world_air,atmosphere.params,water_emitters?water_emitters:atmosphere.params};
+        TexBackend *lookup=post_image_f(115,1538,256,VK_FORMAT_R16G16B16A16_SFLOAT);
+        VkImageView skyInputs[]={atmosphere.params,world_air};
+        post_pass(vk_cmd(),"sea_sky.frag",skyInputs,2,lookup,NULL,false);
+        VkImageView layers[]={dnow,dpre,world_air,atmosphere.params,water_emitters?water_emitters:atmosphere.params,atmosphere.params,post_view(lookup)};
         bool pair=sun_dump && gtao_env("LARECOMP_WORLD_WATER_PAIR",0);
+        unsigned sn=(unsigned)(vk_frame_counter()+1);
+        bool pairedWaves=(sn>=2073 && sn<=2102) || (sn>=2144 && sn<=2173);
         VkImageView target=post_view(tb);
         if (pair) {
             bool focus_pair=focus && gtao_env("LARECOMP_WORLD_CAUSTICS_PAIR",0);
@@ -15316,14 +15355,25 @@ static void water_apply_pending(void) {
                     control[27]+=.5f;
                 }
                 post_pc_big=control;
-                post_pass_ex(vk_cmd(),"world_water.frag",layers,5,tb,NULL,false,NULL,5);
+                post_pass_ex(vk_cmd(),"world_water.frag",layers,7,tb,NULL,false,NULL,5);
                 post_pc_big=water;
             }
             water_pair[0]=post_image(44,tb->width,tb->height);
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[0],NULL,false);
         }
-        post_pass_ex(vk_cmd(),"world_water.frag",layers,5,tb,NULL,false,NULL,5);
-        if (pair) {
+        if(pairedWaves){
+            // This shader unconditionally replaces water pixels with alpha
+            // one. Both passes discard precisely the same non-water pixels.
+            post_pass_ex(vk_cmd(),"sea_original.frag",layers,5,tb,NULL,false,NULL,5);
+            water_pair[0]=post_image(44,tb->width,tb->height);
+            post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[0],NULL,false);
+            post_pass_ex(vk_cmd(),"sea_filtered.frag",layers,7,tb,NULL,false,NULL,5);
+            priorWave=post_image(114,tb->width,tb->height);
+            post_pass(vk_cmd(),"bounce_view.frag",&target,1,priorWave,NULL,false);
+            auditSea=sn;
+        }
+        post_pass_ex(vk_cmd(),"world_water.frag",layers,7,tb,NULL,false,NULL,5);
+        if (pair || pairedWaves) {
             water_pair[1]=post_image(45,tb->width,tb->height);
             post_pass(vk_cmd(),"bounce_view.frag",&target,1,water_pair[1],NULL,false);
         }
@@ -16585,7 +16635,31 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
     rec_CmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
     renderer_flush();
-    vk_save_png(path, out.ptr, w, h);
+    if(!strncmp(path,"build/sea",9) && auditSea && w==3840 && h==2160){
+        enum { W=768,H=240 };
+        static struct {uint8_t *rgba;char path[80];} stored[180];
+        static unsigned number;
+        unsigned x=auditSea<2110?32:2512;
+        unsigned y=auditSea<2110?882:904;
+        if(number<180){
+            uint8_t *data=malloc(W*H*4);
+            if(data){
+                for(unsigned j=0;j<H;++j)
+                    memcpy(data+W*4*j,(uint8_t*)out.ptr+4*((y+j)*w+x),W*4);
+                stored[number].rgba=data;
+                snprintf(stored[number].path,80,"%s",path);
+                ++number;
+            }
+        }
+        if(auditSea==2173 && strstr(path,"_2.png")){
+            LOG("[review] sea pairs saved from %u samples\n",number);
+            for(unsigned k=0;k<number;++k){
+                vk_save_png(stored[k].path,stored[k].rgba,W,H);
+                free(stored[k].rgba);
+            }
+            number=0;
+        }
+    }else vk_save_png(path, out.ptr, w, h);
     vkDestroyImageView(g_vk.dev, tv, NULL);
     vmaDestroyImage(g_vk.vma, img, mem);
 }

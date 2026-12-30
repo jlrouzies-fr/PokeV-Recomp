@@ -709,15 +709,184 @@ static bool hd_replace(NvnTexture *t, TexBackend *b, uint64_t h) {
     snprintf(path, sizeof path, "%s/%016llx.dds", hd_find(h)->dir, (unsigned long long)h);
     return hd_load_dds(t, b, h, path) || hd_replace_png(t, b, h);
 }
+#include <libdeflate.h>
+#include <stdbool.h>
+#include <emmintrin.h>
+
+static uint32_t pack_be32(const uint8_t *p) {
+    return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+}
+static inline __m128i pack_channels(const uint8_t *p) {
+    int t;
+    memcpy(&t,p,4);
+    return _mm_unpacklo_epi8(_mm_cvtsi32_si128(t),_mm_setzero_si128());
+}
+static inline __m128i pack_choose(__m128i m,__m128i yes,__m128i no) {
+    return _mm_or_si128(_mm_and_si128(m,yes),_mm_andnot_si128(m,no));
+}
+// For Paeth the predictor is the median argument c only when c lies strictly
+// inside the middle third of [min(a,b),max(a,b)]. At either equality prefer
+// a or b. All intermediate sums fit in signed 16-bit lanes.
+static inline __m128i pack_paeth(__m128i a,__m128i b,__m128i c) {
+    __m128i lo=_mm_min_epi16(a,b),hi=_mm_max_epi16(a,b);
+    __m128i s=_mm_add_epi16(a,b);
+    __m128i v=_mm_add_epi16(c,_mm_add_epi16(c,c));
+    __m128i lower=_mm_add_epi16(s,lo),upper=_mm_add_epi16(s,hi);
+    return pack_choose(_mm_cmpgt_epi16(v,lower),
+                       pack_choose(_mm_cmpgt_epi16(upper,v),c,lo),hi);
+}
+// RGBA8 row reconstruction. byte addition already wraps mod 256; the
+// upper byte in each predictor word stays zero throughout the Paeth loop.
+static bool pack_unfilter(SDL_Surface *dst, const uint8_t *data) {
+    const size_t count=(size_t)dst->w*4;
+    for(int y=0;y<dst->h;++y,data+=count) {
+        uint8_t *out=(uint8_t*)dst->pixels+(size_t)y*dst->pitch;
+        const uint8_t *up=y ? out-dst->pitch : NULL;
+        unsigned f=*data++;
+        if(!y && (f==2 || f==4))f=(f==4);
+        if(f==0){memcpy(out,data,count);continue;}
+        size_t x=0;
+        if(f==2){
+            for(;x+16<=count;x+=16){
+                __m128i a=_mm_loadu_si128((const __m128i*)(up+x));
+                __m128i b=_mm_loadu_si128((const __m128i*)(data+x));
+                _mm_storeu_si128((__m128i*)(out+x),_mm_add_epi8(a,b));
+            }
+            for(;x<count;x++)out[x]=up[x]+data[x];
+            continue;
+        }
+        if(f==1){
+            __m128i carry=_mm_setzero_si128();
+            for(;x+16<=count;x+=16){
+                __m128i v=_mm_loadu_si128((const __m128i*)(data+x));
+                v=_mm_add_epi8(v,_mm_slli_si128(v,4));
+                v=_mm_add_epi8(v,_mm_slli_si128(v,8));
+                v=_mm_add_epi8(v,carry);
+                carry=_mm_shuffle_epi32(v,255);
+                _mm_storeu_si128((__m128i*)(out+x),v);
+            }
+            for(;x<count;++x)out[x]=data[x]+(x>=4?out[x-4]:0);
+            continue;
+        }
+        if(f!=4)return false;
+        // Two consecutive Paeth rows form a wavefront. Compute the
+        // upper pixel at x and lower pixel at x-1 in the two halves
+        // of a register; the lower row's b comes from the previous
+        // iteration, never from a not-yet-reconstructed byte.
+        if(y+1<dst->h && data[count]==4){
+            const uint8_t *next=data+count+1;
+            uint8_t *row2=out+dst->pitch;
+            __m128i zero=_mm_setzero_si128();
+            __m128i c=pack_channels(up);
+            __m128i a=_mm_add_epi8(c,pack_channels(data));
+            int init=_mm_cvtsi128_si32(_mm_packus_epi16(a,a));
+            memcpy(out,&init,4);
+            for(x=4;x<count;x+=4){
+                __m128i b=_mm_unpacklo_epi64(pack_channels(up+x),a);
+                __m128i d=_mm_unpacklo_epi64(pack_channels(data+x),pack_channels(next+x-4));
+                a=_mm_add_epi8(pack_paeth(a,b,c),d);
+                __m128i pixels=_mm_packus_epi16(a,zero);
+                int upper=_mm_cvtsi128_si32(pixels);
+                int lower=_mm_cvtsi128_si32(_mm_srli_si128(pixels,4));
+                memcpy(out+x,&upper,4);
+                memcpy(row2+x-4,&lower,4);
+                c=b;
+            }
+            __m128i tail=pack_paeth(_mm_srli_si128(a,8),a,_mm_srli_si128(c,8));
+            tail=_mm_add_epi8(tail,pack_channels(next+count-4));
+            int last=_mm_cvtsi128_si32(_mm_packus_epi16(tail,zero));
+            memcpy(row2+count-4,&last,4);
+            data+=count+1;
+            ++y;
+            continue;
+        }
+        __m128i a=_mm_setzero_si128(),c=a;
+        for(;x+16<=count;x+=16){
+            __m128i ab=_mm_loadu_si128((const __m128i*)(up+x));
+            __m128i delta=_mm_loadu_si128((const __m128i*)(data+x));
+            __m128i lo=_mm_unpacklo_epi8(ab,_mm_setzero_si128());
+            __m128i hi=_mm_unpackhi_epi8(ab,_mm_setzero_si128());
+            __m128i dl=_mm_unpacklo_epi8(delta,_mm_setzero_si128());
+            __m128i dh=_mm_unpackhi_epi8(delta,_mm_setzero_si128());
+            __m128i p0=_mm_add_epi8(pack_paeth(a,lo,c),dl);
+            __m128i b1=_mm_srli_si128(lo,8);
+            __m128i p1=_mm_add_epi8(pack_paeth(p0,b1,lo),_mm_srli_si128(dl,8));
+            __m128i p2=_mm_add_epi8(pack_paeth(p1,hi,b1),dh);
+            c=_mm_srli_si128(hi,8);
+            a=_mm_add_epi8(pack_paeth(p2,c,hi),_mm_srli_si128(dh,8));
+            __m128i v=_mm_packus_epi16(_mm_unpacklo_epi64(p0,p1),_mm_unpacklo_epi64(p2,a));
+            _mm_storeu_si128((__m128i*)(out+x),v);
+        }
+        for(;x<count;x+=4){
+            __m128i b=pack_channels(up+x);
+            a=_mm_add_epi8(pack_paeth(a,b,c),pack_channels(data+x));
+            c=b;
+            int pixel=_mm_cvtsi128_si32(_mm_packus_epi16(a,a));
+            memcpy(out+x,&pixel,4);
+        }
+    }
+    return true;
+}
+
+// Only the plain, non-interlaced RGBA8 layout in this local pack. Fall back
+// to the original codec for colour metadata, unusual filters and all other formats.
+static SDL_Surface *trial_rgba8(FILE *pf) {
+    SDL_Surface *out=NULL;
+    struct libdeflate_decompressor *dec=NULL;
+    uint8_t *buf=NULL,*raw=NULL;
+    if(fseek(pf,0,SEEK_END))return NULL;
+    long n=ftell(pf);
+    if(n<57 || n>32*1024*1024 || fseek(pf,0,SEEK_SET))return NULL;
+    size_t size=(size_t)n;
+    buf=malloc(size);
+    if(!buf || fread(buf,1,size,pf)!=size)goto done;
+    if(memcmp(buf,"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",16) || memcmp(buf+24,"\x08\x06\0\0\0",5)
+        || libdeflate_crc32(0,buf+12,17)!=pack_be32(buf+29))goto done;
+    uint32_t w=pack_be32(buf+16),h=pack_be32(buf+20);
+    if(!w || !h || w>2048 || h>2048 || w>HD_DDS_MAX_DIM || h>HD_DDS_MAX_DIM)goto done;
+    size_t at=33,used=0;
+    while(size-at>=12 && !memcmp(buf+at+4,"IDAT",4)){
+        size_t k=pack_be32(buf+at);
+        if(k>size-at-12 || libdeflate_crc32(0,buf+at+4,k+4)!=pack_be32(buf+at+k+8))goto done;
+        memmove(buf+used,buf+at+8,k);
+        at+=k+12;
+        used+=k;
+    }
+    if(!used || size-at!=12 || memcmp(buf+at,"\0\0\0\0IEND\xae\x42\x60\x82",12))goto done;
+    size_t bytes=(4*w+1)*h,consumed=0;
+    raw=malloc(bytes);
+    dec=libdeflate_alloc_decompressor();
+    if(!raw || !dec || libdeflate_zlib_decompress_ex(dec,buf,used,raw,bytes,&consumed,NULL)!=LIBDEFLATE_SUCCESS
+        || consumed!=used)goto done;
+    out=SDL_CreateSurface(w,h,SDL_PIXELFORMAT_ABGR8888);
+    if(out && !pack_unfilter(out,raw)){SDL_DestroySurface(out);out=NULL;}
+done:
+    if(dec)libdeflate_free_decompressor(dec);
+    free(buf);
+    free(raw);
+    return out;
+}
 static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *path) {
+    uint64_t ts0=SDL_GetTicksNS();
     FILE *pf = fopen(path, "rb");  // (none: nothing said - the .dds was the pack's file)
     if (!pf) return false;
+    uint64_t ts1=SDL_GetTicksNS();
+    SDL_Surface *s=trial_rgba8(pf);
     fclose(pf);
-    SDL_Surface *s0 = SDL_LoadPNG(path);
-    if (!s0) { LOG("[tex] %s: %s\n", path, SDL_GetError()); return false; }
-    SDL_Surface *s = SDL_ConvertSurface(s0, SDL_PIXELFORMAT_ABGR8888);  // (R, G, B, A bytes)
-    SDL_DestroySurface(s0);
-    if (!s) return false;
+    SDL_Surface *s0=s?NULL:SDL_LoadPNG(path);
+    uint64_t ts2=SDL_GetTicksNS();
+    if(s0){
+        s=SDL_ConvertSurface(s0,SDL_PIXELFORMAT_ABGR8888);
+        SDL_DestroySurface(s0);
+    }
+    if(!s)return false;
+    uint64_t stamp=0;
+    for(int k=0;k<64;++k){
+        uint32_t px;
+        memcpy(&px,(uint8_t*)s->pixels+(k*71%s->h)*s->pitch+4*(k*113%s->w),4);
+        stamp=stamp*UINT64_C(0x100000001b3)+px;
+    }
+    uint64_t ts3=SDL_GetTicksNS();
     uint32_t w = (uint32_t)s->w, hh = (uint32_t)s->h, levels = 1;
     for (uint32_t m = w > hh ? w : hh; m > 1; m >>= 1) levels++;
     if (w > HD_DDS_MAX_DIM || hh > HD_DDS_MAX_DIM || !hd_vram_room((uint64_t)w * hh * 4 * 4 / 3)) { SDL_DestroySurface(s); return false; }
@@ -738,9 +907,11 @@ static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *pa
     b->hd = true, b->sx = (float)w / (float)t->width, b->sy = (float)hh / (float)t->height;
     VkCommandBuffer cb = vk_upload_cmd();
     vk_image_init_layout(cb, img, VK_IMAGE_ASPECT_COLOR_BIT);
+    uint64_t ts4=SDL_GetTicksNS();
     VkSpan sp = vk_transient((uint64_t)w * hh * 4, 16);
     for (uint32_t y = 0; y < hh; y++) memcpy((uint8_t *)sp.ptr + (uint64_t)y * w * 4, (const uint8_t *)s->pixels + (uint64_t)y * s->pitch, (size_t)w * 4);
     SDL_DestroySurface(s);
+    uint64_t ts5=SDL_GetTicksNS();
     VkBufferImageCopy rg = {.bufferOffset = sp.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, hh, 1}};
     rec_CmdCopyBufferToImage(cb, sp.buf, img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
@@ -758,6 +929,10 @@ static bool hd_load_png(NvnTexture *t, TexBackend *b, uint64_t h, const char *pa
     rec_CmdPipelineBarrier2(cb, &di);
     static int n;
     if (hd_trace || n++ < 20) LOG("[tex] HD %016llx: %ux%u for %ux%u\n", (unsigned long long)h, w, hh, t->width, t->height);
+    uint64_t ts6=SDL_GetTicksNS();
+    LOG("[packing] %016llx %dx%d %016llx us %llu %llu %llu %llu %llu %llu\n",
+       (unsigned long long)h,w,hh,(unsigned long long)stamp,(unsigned long long)(ts1-ts0)/1000,(unsigned long long)(ts2-ts1)/1000,
+       (unsigned long long)(ts3-ts2)/1000,(unsigned long long)(ts4-ts3)/1000,(unsigned long long)(ts5-ts4)/1000,(unsigned long long)(ts6-ts5)/1000);
     return true;
 }
 
@@ -851,26 +1026,44 @@ static void hd_dds_install(NvnTexture *t, TexBackend *b, uint64_t h, const HdDds
 
 // On the spot (LARECOMP_TEX_HD_ASYNC=0; the button prompts' set): the file read and copied here
 static bool hd_load_dds(NvnTexture *t, TexBackend *b, uint64_t h, const char *path) {
+    uint64_t mark0=SDL_GetTicksNS();
     FILE *f = fopen(path, "rb");
     if (!f) return false;
+    uint64_t mark1=SDL_GetTicksNS();
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
+    uint64_t mark2=SDL_GetTicksNS();
     uint8_t hdr[HD_DDS_HEADER];
     size_t got = len > 0 ? fread(hdr, 1, sizeof hdr, f) : 0;
+    uint64_t mark3=SDL_GetTicksNS();
     HdDds o;
     VkImage img;
     VmaAllocation mem;
     bool ok = hd_dds_check(hd_dds_layout_layers(hdr, got, len > 0 ? (uint64_t)len : 0, b->layers, &o), path) && hd_dds_image(&o, &img, &mem);
     if (!ok) { fclose(f); return false; }
+    uint64_t mark4=SDL_GetTicksNS();
     VkSpan sp = vk_transient(o.total, 16);
+    uint64_t mark5=SDL_GetTicksNS();
     if (fseek(f, (long)o.off, SEEK_SET) || fread(sp.ptr, 1, o.total, f) != o.total) {
         fclose(f);
         vmaDestroyImage(g_vk.vma, img, mem);
         return false;
     }
     fclose(f);
+    uint64_t mark6=SDL_GetTicksNS();
     hd_dds_install(t, b, h, &o, img, mem, sp.buf, sp.off);
+    uint64_t mark7=SDL_GetTicksNS();
+    static uint64_t tally[7], submitted, mb;
+    uint64_t timing[]={mark0,mark1,mark2,mark3,mark4,mark5,mark6,mark7};
+    for(int k=0;k<7;++k)tally[k]+=timing[k+1]-timing[k];
+    mb+=o.total;
+    static uint64_t mix;
+    mix+=h^(o.total*UINT64_C(0x9e3779b97f4a7c15));
+    if((submitted+1)%100==0) LOG("[io-batch] %llu ready %llu bytes %016llx layout\n",
+        (unsigned long long)(submitted+1),(unsigned long long)mb,(unsigned long long)mix);
+    if(++submitted%100==0) LOG("[io] %llu files %.1f MB, cumulative ms open %.2f size %.2f header %.2f image %.2f staging %.2f readClose %.2f submit %.2f\n",
+         (unsigned long long)submitted,mb/1e6,tally[0]/1e6,tally[1]/1e6,tally[2]/1e6,tally[3]/1e6,tally[4]/1e6,tally[5]/1e6,tally[6]/1e6);
     return true;
 }
 

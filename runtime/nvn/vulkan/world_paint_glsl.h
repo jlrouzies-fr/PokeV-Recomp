@@ -760,6 +760,12 @@
     "    float stone=kind==2.?(.75+.25*slope)*smoothstep(2.,11.,d)*pc.rock:0.;\n" \
     "    float field=(kind==3.||kind==4.||kind==5.)?pc.options.y:0.;\n" \
     "    vec3 dye=texelFetch(pigments,p,0).rgb;\n" \
+    "    // Let close masonry keep its normal-map grain. Favor horizontal\n" \
+    "    // caps and pavers, with a gentler correction on vertical faces.\n" \
+    "    float nearFinish=kind==1.?(1.-smoothstep(9.,19.,d))*mix(.32,1.,smoothstep(.62,.91,abs(ng.y))):0.;\n" \
+    "    // The ground class also includes snow and far silhouettes. Only\n" \
+    "    // reduce the repeating strokes on nearby warm earth and sand.\n" \
+    "    float earthFinish=kind==4.?smoothstep(.035,.14,dye.r-dye.b)*(1.-smoothstep(14.,42.,d)):0.;\n" \
     "    if(preserve&&field>0.&&kind!=4.&&dye.g>max(dye.r,dye.b)){\n" \
     "        // The turf fallback also accepts glazed mint tiles. Use their\n" \
     "        // authored blue/green balance, independent of PT and weather.\n" \
@@ -778,6 +784,7 @@
     "            avg=mix(avg,broad,.51*stone+.31*field);\n" \
     "        }\n" \
     "        float washAmount=sat(.98*stone+.88*field+(kind==1.?.57:0.));\n" \
+    "        washAmount*=1.-.78*nearFinish-.27*earthFinish;\n" \
     "        c=sqrt(max(vec3(0),mix(scene,avg.rgb,washAmount)));\n" \
     "        key=mix(key,avg.a,washAmount);\n" \
     "    }\n" \
@@ -798,6 +805,8 @@
     "    // of a single material without imposing a common bright grade.\n" \
     "    vec3 surface=mix(c,dye*irradiance,.19*colorWeight);\n" \
     "    float ratio=clamp(tone/max(.10,irradiance),.80,1.13);\n" \
+    "    float finish=nearFinish*smoothstep(.24,.48,diffuse);\n" \
+    "    ratio=mix(ratio,1.,.75*finish);\n" \
     "    vec3 matte=surface*mix(1.,ratio,.55*colorWeight);\n" \
     "    matte*=mix(vec3(1.01,.993,.983),vec3(1.016,1.,.981),light);\n" \
     "    if(stone>0.){\n" \
@@ -914,8 +923,8 @@
     "        float base=diffuse*7.2;\n" \
     "        float stepTone=(floor(base)+smoothstep(.28,.72,fract(base)))/7.2;\n" \
     "        float pop=clamp(stepTone/max(.11,diffuse),.87,1.12);\n" \
-    "        groundColor*=1.+dab+strokeSign*marks*(1.-leaf);\n" \
-    "        groundColor*=mix(1.,pop,mix(.36,.68,grass));\n" \
+    "        groundColor*=1.+(dab+strokeSign*marks*(1.-leaf))*(1.-.55*earthFinish);\n" \
+    "        groundColor*=mix(1.,pop,mix(.36,.68,grass)*(1.-.54*earthFinish));\n" \
     "        groundColor*=1.+(smoothstep(.38,.595,tuft)-.5)*grass*.104;\n" \
     "        groundColor*=mix(vec3(1.),vec3(.93,.905,.815),grass*mix(1.,foliageGreen,leaf));\n" \
     "        if(kind==4.){\n" \
@@ -933,7 +942,7 @@
     "                float speck=1.-textureLod(stoneMap,coord,0.).a;\n" \
     "                float clear=1.-smoothstep(.056,.245,footprint);\n" \
     "                float density=wash(ground*.17+point.y*.115);\n" \
-    "                float cover=dry*clear*smoothstep(.22,.57,density);\n" \
+    "                float cover=dry*clear*smoothstep(.22,.57,density)*(1.-.48*earthFinish);\n" \
     "                groundColor*=1.-vec3(.22,.29,.34)*cover*speck;\n" \
     "                // Optional split alpha. The lower half holds a second\n" \
     "                // seamless field of painted tufts. Keep it anchored in\n" \
@@ -955,35 +964,22 @@
     "                }\n" \
     "            }\n" \
     "        }\n" \
-    "        // Leaf sheets already have silhouettes. Use changes in traced light\n" \
-    "        // inside them to shape the canopy instead of outlining cutouts.\n" \
+    "        // Shape the existing leaf pigment with a scalar. A separate shadow\n" \
+    "        // palette would tint the whole shaded side of sunlit evergreens.\n" \
     "        if(leaf>0.&&foliageGreen>0.){\n" \
     "            float body=max(.08,diffuse);\n" \
     "            float lightRatio=body/max(.12,grey);\n" \
     "            float level=.66*body+.19*min(1.,lightRatio*.57)+.15*key;\n" \
-    "            float warmth=smoothstep(.22,.62,level);\n" \
-    "            vec3 shade=vec3(.568,1.,.671);\n" \
-    "            vec3 jade=vec3(.718,1.,.396);\n" \
-    "            vec3 lime=vec3(.983,1.,.383);\n" \
     "            float broken=(brush-.5)*(1.-smoothstep(.032,.15,footprint));\n" \
     "            float plane=level+broken*.085;\n" \
     "            float lightBand=smoothstep(.251,.329,plane);\n" \
     "            float sunBand=smoothstep(.431,.508,plane);\n" \
-    "            vec3 tint=mix(mix(shade,jade,lightBand),lime,sunBand);\n" \
-    "            tint*=body/max(.08,luminance(tint));\n" \
-    "            // Narrow transitions between broader paint values, preserving\n" \
-    "            // the lit or shaded side of the traced form and the hue of fruit.\n" \
     "            float stepLight=body*5.7;\n" \
     "            float brushValue=(floor(stepLight)+smoothstep(.23,.77,fract(stepLight)))/5.7;\n" \
     "            float ratio=clamp(brushValue/body,.83,1.14);\n" \
     "            float shaped=mix(1.,ratio,.73)*(.874+.086*lightBand+.049*sunBand);\n" \
-    "            vec3 leafColor=mix(c,tint,.71)*shaped;\n" \
-    "            leafColor*=1.+broken*(.099+.083*warmth);\n" \
-    "            float hot=smoothstep(.55,.93,body);\n" \
-    "            leafColor=mix(leafColor,c,.18*hot);\n" \
-    "            leafColor*=1.-.065*hot;\n" \
-    "            float tintGate=foliageGreen*(1.-smoothstep(.82,1.2,body));\n" \
-    "            groundColor=mix(groundColor,leafColor,tintGate);\n" \
+    "            float gate=foliageGreen*(1.-smoothstep(.6,.95,body));\n" \
+    "            groundColor*=mix(1.,shaped,.68*gate);\n" \
     "        }\n" \
     "        c=mix(matte,groundColor,sat(field));\n" \
     "        // Fade pigment, not the wash that filters distant LOD dithering.\n" \
@@ -991,7 +987,7 @@
     "    }else{\n" \
     "        float stepValue=diffuse*9.;\n" \
     "        float plane=(floor(stepValue)+smoothstep(.305,.695,fract(stepValue)))/9.;\n" \
-    "        c=matte*mix(1.,clamp(plane/max(.09,diffuse),.86,1.09),.69*colorWeight);\n" \
+    "        c=matte*mix(1.,clamp(plane/max(.09,diffuse),.86,1.09),mix(.69,.09,finish)*colorWeight);\n" \
     "    }\n" \
     "    vec3 horizon=vec3(1.01,.99,.968)*luminance(c);\n" \
     "    c=mix(c,horizon,.16*fog*air);\n" \
@@ -1012,7 +1008,7 @@
     "        // sharpen the final image or differentiate the contour itself.\n" \
     "        float loss=luminance(src)-luminance(washed);\n" \
     "        float distanceFade=1.-smoothstep(15.,kind==2.?116.:74.,d);\n" \
-    "        float retain=kind==1.?.91:kind==2.?.72:kind==4.?.86:kind==5.?.34:.54;\n" \
+    "        float retain=kind==1.?mix(.91,.42,finish):kind==2.?.72:kind==4.?.86:kind==5.?.34:.54;\n" \
     "        float gate=1.-smoothstep(.085,.20,abs(loss));\n" \
     "        float amount=retain*distanceFade*gate*sat(strength*day*keep)*smoothstep(.018,.055,y);\n" \
     "        vec3 delta=src-washed;\n" \
